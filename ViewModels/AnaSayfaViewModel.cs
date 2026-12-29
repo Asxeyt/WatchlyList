@@ -8,8 +8,6 @@ public class AnaSayfaViewModel
 
     public string? YeniOgeAdi { get; set; }
 
-    public int? YeniOgeCatalogId { get; set; }
-
     public string? YeniOgePosterUrl { get; set; }
 
     public string? YeniOgeTur { get; set; }
@@ -19,6 +17,9 @@ public class AnaSayfaViewModel
     public string? YeniOgePuan { get; set; }
 
     public string? YeniOgeFiyat { get; set; }
+
+    /// <summary>Katalogdan secilen eserin numarasi (varsa)</summary>
+    public long? YeniOgeCatalogId { get; set; }
 
     public MedyaKategori SeciliKategori { get; set; } = MedyaKategori.Film;
 

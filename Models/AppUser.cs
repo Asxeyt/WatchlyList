@@ -17,6 +17,10 @@ public class AppUser
     [StringLength(260)]
     public string? DisplayName { get; set; }
 
+    /// <summary>Profilde gorunen kisa tanitim yazisi</summary>
+    [StringLength(500)]
+    public string? Bio { get; set; }
+
     [StringLength(1024)]
     public string? PasswordHash { get; set; }
 

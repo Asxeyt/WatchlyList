@@ -1,0 +1,185 @@
+@using Microsoft.AspNetCore.Antiforgery
+@inject IAntiforgery Antiforgery
+@{
+    var lang = (ViewData["Lang"] as string) == "en" ? "en" : "tr";
+    string T(string tr, string en) => lang == "en" ? en : tr;
+    ViewData["FullWidth"] = true;
+    var token = Antiforgery.GetAndStoreTokens(Context).RequestToken;
+    var active = ViewData["ActiveConversation"] as int?;
+    var notice = TempData["SohbetMesaj"] as string;
+}
+<link rel="stylesheet" href="~/css/sohbet.css" asp-append-version="true" />
+
+<div id="dc" class="dc-app"
+     data-lang="@lang"
+     data-token="@token"
+     data-active="@(active?.ToString() ?? "")"
+     data-autojoin="@(Context.Request.Query["katil"] == "1" ? "1" : "")">
+
+    <!-- Sol: sohbet listesi -->
+    <aside class="dc-side" id="dcSide">
+        <div class="dc-side-top">
+            <input id="dcConvFilter" class="dc-search" type="search" placeholder="@T("Sohbet bul", "Find a conversation")" autocomplete="off" maxlength="40" />
+        </div>
+        <div class="dc-side-scroll">
+            <button type="button" class="dc-nav-btn" id="dcFriendsBtn">
+                <span class="dc-ico" aria-hidden="true">&#128101;</span>
+                <span>@T("Arkadaslar", "Friends")</span>
+                <span class="dc-pill" id="dcReqBadge" hidden></span>
+            </button>
+            <div class="dc-side-title">
+                <span>@T("SOHBETLER", "CONVERSATIONS")</span>
+                <button type="button" class="dc-icon-btn" id="dcNewGroupBtn" title="@T("Yeni grup", "New group")" aria-label="@T("Yeni grup", "New group")">+</button>
+            </div>
+            <ul class="dc-conv-list" id="dcConvList"></ul>
+        </div>
+
+        <!-- Arama durumu + kendi panelim -->
+        <div class="dc-voice-panel" id="dcVoicePanel" hidden>
+            <div class="dc-voice-info">
+                <span class="dc-voice-status" id="dcVoiceStatus">@T("Ses baglandi", "Voice connected")</span>
+                <a href="#" class="dc-voice-where" id="dcVoiceWhere"></a>
+            </div>
+            <button type="button" class="dc-round dc-danger" id="dcPanelHangup" title="@T("Aramadan cik", "Leave call")" aria-label="@T("Aramadan cik", "Leave call")">&#9742;</button>
+        </div>
+        <div class="dc-me" id="dcMe">
+            <span class="dc-avatar dc-avatar-sm" id="dcMeAvatar"></span>
+            <span class="dc-me-name" id="dcMeName"></span>
+            <button type="button" class="dc-icon-btn" id="dcMeMute" title="@T("Mikrofon", "Microphone")" aria-label="@T("Mikrofon", "Microphone")">&#127908;</button>
+            <button type="button" class="dc-icon-btn" id="dcMeDeafen" title="@T("Sesi kapat", "Deafen")" aria-label="@T("Sesi kapat", "Deafen")">&#127911;</button>
+            <button type="button" class="dc-icon-btn" id="dcMusicBtn" title="@T("Muzik", "Music")" aria-label="@T("Muzik", "Music")">&#9835;</button>
+        </div>
+    </aside>
+
+    <!-- Orta -->
+    <main class="dc-main">
+        @if (!string.IsNullOrWhiteSpace(notice))
+        {
+            <div class="dc-notice">@notice</div>
+        }
+
+        <!-- Arkadaslar ekrani -->
+        <section class="dc-friends" id="dcFriends">
+            <header class="dc-header">
+                <button type="button" class="dc-icon-btn dc-only-mobile" data-open-side aria-label="Menu">&#9776;</button>
+                <strong class="dc-header-title"><span aria-hidden="true">&#128101;</span> @T("Arkadaslar", "Friends")</strong>
+                <nav class="dc-tabs" role="tablist">
+                    <button type="button" class="dc-tab active" data-tab="online">@T("Cevrimici", "Online")</button>
+                    <button type="button" class="dc-tab" data-tab="all">@T("Tumu", "All")</button>
+                    <button type="button" class="dc-tab" data-tab="pending">@T("Bekleyen", "Pending") <span class="dc-pill" id="dcReqBadge2" hidden></span></button>
+                    <button type="button" class="dc-tab dc-tab-add" data-tab="add">@T("Arkadas Ekle", "Add Friend")</button>
+                </nav>
+            </header>
+            <div class="dc-friends-body">
+                <div class="dc-add-box" id="dcAddBox" hidden>
+                    <h3>@T("ARKADAS EKLE", "ADD FRIEND")</h3>
+                    <p>@T("Kullanici adiyla ara ve arkadaslik istegi gonder.", "Search by username and send a friend request.")</p>
+                    <input id="dcUserSearch" class="dc-input" type="search" maxlength="40" autocomplete="off" placeholder="@T("Kullanici adi yaz...", "Type a username...")" />
+                </div>
+                <div class="dc-list-title" id="dcFriendsTitle"></div>
+                <ul class="dc-people" id="dcPeople"></ul>
+                <div class="dc-empty" id="dcFriendsEmpty" hidden></div>
+            </div>
+        </section>
+
+        <!-- Sohbet ekrani -->
+        <section class="dc-chat" id="dcChat" hidden>
+            <header class="dc-header">
+                <button type="button" class="dc-icon-btn dc-only-mobile" data-open-side aria-label="Menu">&#9776;</button>
+                <span class="dc-avatar dc-avatar-sm" id="dcChatAvatar"></span>
+                <strong class="dc-header-title" id="dcChatTitle"></strong>
+                <span class="dc-header-sub" id="dcChatSub"></span>
+                <div class="dc-header-actions">
+                    <button type="button" class="dc-icon-btn" id="dcCallBtn" title="@T("Sesli arama", "Voice call")" aria-label="@T("Sesli arama", "Voice call")">&#128222;</button>
+                    <button type="button" class="dc-icon-btn" id="dcVideoBtn" title="@T("Goruntulu arama", "Video call")" aria-label="@T("Goruntulu arama", "Video call")">&#127909;</button>
+                    <button type="button" class="dc-icon-btn" id="dcAddPeopleBtn" title="@T("Kisi ekle", "Add people")" aria-label="@T("Kisi ekle", "Add people")">&#10133;</button>
+                    <button type="button" class="dc-icon-btn" id="dcMembersBtn" title="@T("Uyeler", "Members")" aria-label="@T("Uyeler", "Members")">&#128100;</button>
+                    <button type="button" class="dc-icon-btn" id="dcMoreBtn" title="@T("Diger", "More")" aria-label="@T("Diger", "More")">&#8943;</button>
+                </div>
+                <div class="dc-menu" id="dcMoreMenu" hidden>
+                    <button type="button" data-action="rename">@T("Grubu yeniden adlandir", "Rename group")</button>
+                    <button type="button" data-action="profile">@T("Profili ac", "Open profile")</button>
+                    <button type="button" data-action="leave" class="dc-danger-text">@T("Gruptan ayril", "Leave group")</button>
+                </div>
+            </header>
+
+            <!-- Arama sahnesi -->
+            <div class="dc-stage" id="dcStage" hidden>
+                <div class="dc-tiles" id="dcTiles"></div>
+                <div class="dc-stage-bar">
+                    <button type="button" class="dc-round" id="dcMute" title="@T("Mikrofonu kapat", "Mute")">&#127908;</button>
+                    <button type="button" class="dc-round" id="dcDeafen" title="@T("Sesi kapat", "Deafen")">&#127911;</button>
+                    <button type="button" class="dc-round" id="dcCam" title="@T("Kamera", "Camera")">&#127909;</button>
+                    <button type="button" class="dc-round" id="dcScreen" title="@T("Ekran paylas", "Share screen")">&#128421;</button>
+                    <button type="button" class="dc-round" id="dcStageAdd" title="@T("Kisi ekle", "Add people")">&#10133;</button>
+                    <button type="button" class="dc-round dc-danger" id="dcHangup" title="@T("Aramadan cik", "Leave call")">&#9742;</button>
+                    <button type="button" class="dc-round dc-round-sm" id="dcStageSize" title="@T("Arama penceresini kucult", "Shrink call view")" aria-label="@T("Arama penceresini kucult", "Shrink call view")">&#8863;</button>
+                </div>
+                <div class="dc-stage-resize" id="dcStageResize" role="separator" aria-orientation="horizontal" title="@T("Surukleyerek boyutlandir", "Drag to resize")"></div>
+            </div>
+            <div class="dc-join-banner" id="dcJoinBanner" hidden>
+                <span id="dcJoinText"></span>
+                <button type="button" class="dc-btn dc-btn-green" id="dcJoinBtn">@T("Aramaya katil", "Join call")</button>
+            </div>
+
+            <div class="dc-chat-body">
+                <div class="dc-messages" id="dcMessages" aria-live="polite">
+                    <button type="button" class="dc-older" id="dcOlder" hidden>@T("Eski mesajlari yukle", "Load older messages")</button>
+                </div>
+                <aside class="dc-members" id="dcMembers" hidden>
+                    <div class="dc-list-title" id="dcMembersTitle"></div>
+                    <ul class="dc-people dc-people-compact" id="dcMembersList"></ul>
+                </aside>
+            </div>
+
+            <div class="dc-typing" id="dcTyping"></div>
+            <form class="dc-composer" id="dcComposer" autocomplete="off">
+                <div class="dc-upload-preview" id="dcUploadPreview" hidden></div>
+                <div class="dc-composer-row">
+                    <label class="dc-attach" title="@T("Fotograf gonder", "Send photo")">
+                        <input type="file" id="dcFile" accept="image/jpeg,image/png,image/gif,image/webp" hidden />
+                        <span aria-hidden="true">+</span>
+                    </label>
+                    <textarea id="dcInput" rows="1" maxlength="4000" placeholder="@T("Mesaj yaz", "Message")"></textarea>
+                    <button type="submit" class="dc-send" id="dcSend" aria-label="@T("Gonder", "Send")">&#10148;</button>
+                </div>
+            </form>
+            <div class="dc-locked" id="dcLocked" hidden>@T("Bu kisiyle artik arkadas degilsiniz; mesaj gonderemezsin.", "You are no longer friends; you can't send messages.")</div>
+        </section>
+    </main>
+</div>
+
+<!-- Kisi ekle / yeni grup penceresi -->
+<div class="dc-modal" id="dcPickModal" hidden>
+    <div class="dc-modal-card" role="dialog" aria-modal="true" aria-labelledby="dcPickTitle">
+        <h3 id="dcPickTitle"></h3>
+        <p class="dc-muted" id="dcPickSub"></p>
+        <input class="dc-input" id="dcPickFilter" type="search" placeholder="@T("Arkadas ara", "Search friends")" />
+        <ul class="dc-pick-list" id="dcPickList"></ul>
+        <input class="dc-input" id="dcPickName" maxlength="60" placeholder="@T("Grup adi (istege bagli)", "Group name (optional)")" />
+        <div class="dc-modal-actions">
+            <button type="button" class="dc-btn" data-close>@T("Vazgec", "Cancel")</button>
+            <button type="button" class="dc-btn dc-btn-primary" id="dcPickOk"></button>
+        </div>
+    </div>
+</div>
+
+<!-- Fotograf buyutme -->
+<div class="dc-lightbox" id="dcLightbox" hidden>
+    <img id="dcLightboxImg" alt="" />
+</div>
+
+<!-- Gelen arama -->
+<div class="dc-ring" id="dcRing" hidden>
+    <span class="dc-avatar" id="dcRingAvatar"></span>
+    <div class="dc-ring-text"><strong id="dcRingName"></strong><span>@T("seni ariyor", "is calling you")</span></div>
+    <button type="button" class="dc-round dc-green" id="dcRingAccept" title="@T("Katil", "Join")">&#128222;</button>
+    <button type="button" class="dc-round dc-danger" id="dcRingDecline" title="@T("Reddet", "Decline")">&#10005;</button>
+</div>
+
+<div class="dc-toast" id="dcToast" hidden></div>
+
+@section Scripts {
+    <script src="~/lib/livekit/livekit-client.umd.js" asp-append-version="true"></script>
+    <script src="~/js/sohbet.js" asp-append-version="true"></script>
+}

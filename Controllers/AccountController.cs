@@ -1,15 +1,13 @@
 using System.Security.Claims;
-using System.Net;
-using System.Net.Mail;
 using KategoriSecici.Data;
 using KategoriSecici.Models;
 using KategoriSecici.ViewModels;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Primitives;
 
@@ -47,6 +45,7 @@ public class AccountController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
+    [EnableRateLimiting("auth")]
     public async Task<IActionResult> Login(LoginViewModel model)
     {
         model.Lang = NormalizeLang(model.Lang);
@@ -64,26 +63,26 @@ public class AccountController : Controller
 
         if (user is null)
         {
-            model.ErrorMessage = model.Lang == "en" ? "Account not found. Please sign up first." : "Hesap bulunamadi. Once kaydolmalisin.";
+            model.ErrorMessage = model.Lang == "en" ? "Invalid username or password." : "Kullanici adi veya parola hatali.";
             return View(model);
         }
 
-        if (string.IsNullOrWhiteSpace(user.PasswordHash))
-        {
-            model.ErrorMessage = model.Lang == "en"
-                ? "This account uses Google sign-in. Please continue with Google."
-                : "Bu hesap Google ile acilmis. Lutfen Google ile giris yap.";
-            return View(model);
-        }
-
-        var verify = _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, model.Password);
+        var verify = string.IsNullOrWhiteSpace(user.PasswordHash)
+            ? PasswordVerificationResult.Failed
+            : _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, model.Password);
         if (verify == PasswordVerificationResult.Failed)
         {
             model.ErrorMessage = model.Lang == "en" ? "Invalid username or password." : "Kullanici adi veya parola hatali.";
             return View(model);
         }
 
-        await SignInAsync(user, true);
+        if (verify == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            user.PasswordHash = _passwordHasher.HashPassword(user, model.Password);
+            await _dbContext.SaveChangesAsync();
+        }
+
+        await SignInAsync(user, model.RememberMe);
         return RedirectToSafeReturn(model.ReturnUrl, model.Lang);
     }
 
@@ -103,6 +102,7 @@ public class AccountController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
+    [EnableRateLimiting("auth")]
     public async Task<IActionResult> Register(RegisterViewModel model)
     {
         model.Lang = NormalizeLang(model.Lang);
@@ -116,9 +116,12 @@ public class AccountController : Controller
         }
 
         var requestedUserName = NormalizeUserName(model.UserName);
-        if (string.IsNullOrWhiteSpace(requestedUserName))
+        if (requestedUserName.Length < 3 || requestedUserName.Length > 30 ||
+            !string.Equals(requestedUserName, (model.UserName ?? string.Empty).Trim(), StringComparison.Ordinal))
         {
-            model.ErrorMessage = model.Lang == "en" ? "Username is invalid." : "Kullanici adi gecersiz.";
+            model.ErrorMessage = model.Lang == "en"
+                ? "Username must be 3-30 characters: letters, numbers, _ and . only."
+                : "Kullanici adi 3-30 karakter olmali; sadece harf, rakam, _ ve . kullanilabilir.";
             return View(model);
         }
 
@@ -132,95 +135,28 @@ public class AccountController : Controller
         var user = new AppUser
         {
             UserName = requestedUserName,
-            Email = await GenerateUniquePlaceholderEmailAsync(requestedUserName),
-            DisplayName = requestedUserName,
+            // E-posta kullanilmiyor; veritabanindaki zorunlu kolon icin benzersiz bir yer tutucu
+            Email = $"{Guid.NewGuid():N}@local.watchly",
+            DisplayName = requestedUserName, // gorunen ad = kullanici adi
             EmailVerified = true,
-            EmailVerificationToken = null,
-            EmailVerificationExpiresAt = null,
             AuthProvider = "local"
         };
         user.PasswordHash = _passwordHasher.HashPassword(user, model.Password);
 
         _dbContext.AppUsers.Add(user);
-        await _dbContext.SaveChangesAsync();
+        try
+        {
+            await _dbContext.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            // Ayni anda ayni kullanici adiyla iki kayit (benzersiz indeks yakaladi)
+            model.ErrorMessage = model.Lang == "en" ? "Username is already taken." : "Bu kullanici adi dolu.";
+            return View(model);
+        }
 
         await SignInAsync(user, true);
         return RedirectToSafeReturn(model.ReturnUrl, model.Lang);
-    }
-
-    [HttpGet]
-    public IActionResult GoogleLogin(string lang = "tr", string? returnUrl = null)
-    {
-        var clientId = _configuration["Authentication:Google:ClientId"] ?? Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
-        var clientSecret = _configuration["Authentication:Google:ClientSecret"] ?? Environment.GetEnvironmentVariable("GOOGLE_CLIENT_SECRET");
-        if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
-        {
-            var currentLang = NormalizeLang(lang);
-            return RedirectToAction(nameof(Login), new
-            {
-                lang = currentLang,
-                returnUrl,
-                errorMessage = currentLang == "en" ? "Google login is not configured yet." : "Google girisi henuz ayarlanamadi."
-            });
-        }
-
-        var redirectUrl = Url.Action(nameof(GoogleResponse), "Account", new { lang = NormalizeLang(lang), returnUrl });
-        var properties = new AuthenticationProperties { RedirectUri = redirectUrl };
-        return Challenge(properties, GoogleDefaults.AuthenticationScheme);
-    }
-
-    [HttpGet]
-    public async Task<IActionResult> GoogleResponse(string lang = "tr", string? returnUrl = null)
-    {
-        if (User.Identity?.IsAuthenticated != true)
-        {
-            return RedirectToAction(nameof(Login), new { lang = NormalizeLang(lang), returnUrl });
-        }
-
-        var email = User.FindFirstValue(ClaimTypes.Email)?.Trim().ToLowerInvariant();
-        var displayName = User.FindFirstValue(ClaimTypes.Name)?.Trim();
-        var sub = User.FindFirstValue(ClaimTypes.NameIdentifier);
-
-        if (string.IsNullOrWhiteSpace(email))
-        {
-            return RedirectToAction(nameof(Login), new { lang = NormalizeLang(lang), returnUrl });
-        }
-
-        var user = await _dbContext.AppUsers.FirstOrDefaultAsync(x => x.Email == email);
-        if (user is null)
-        {
-            user = new AppUser
-            {
-                UserName = await GenerateUniqueUserNameAsync(email.Split('@')[0]),
-                Email = email,
-                DisplayName = string.IsNullOrWhiteSpace(displayName) ? email.Split('@')[0] : displayName,
-                EmailVerified = true,
-                AuthProvider = "google",
-                GoogleSubject = sub,
-                EmailVerificationExpiresAt = null
-            };
-            _dbContext.AppUsers.Add(user);
-        }
-        else
-        {
-            user.AuthProvider = "google";
-            user.GoogleSubject = sub;
-            user.EmailVerified = true;
-            user.EmailVerificationToken = null;
-            user.EmailVerificationExpiresAt = null;
-            if (string.IsNullOrWhiteSpace(user.UserName))
-            {
-                user.UserName = await GenerateUniqueUserNameAsync(email.Split('@')[0]);
-            }
-            if (string.IsNullOrWhiteSpace(user.DisplayName) && !string.IsNullOrWhiteSpace(displayName))
-            {
-                user.DisplayName = displayName;
-            }
-        }
-
-        await _dbContext.SaveChangesAsync();
-        await SignInAsync(user, true);
-        return RedirectToSafeReturn(returnUrl, NormalizeLang(lang));
     }
 
     [HttpPost]
@@ -231,131 +167,10 @@ public class AccountController : Controller
         return RedirectToAction(nameof(Login), new { lang = NormalizeLang(lang) });
     }
 
-    [HttpGet]
-    public IActionResult VerifyNotice(string lang = "tr", string? email = null, bool sent = false, string? fallbackCode = null, string? errorMessage = null)
-    {
-        ViewData["Lang"] = NormalizeLang(lang);
-        ViewData["BodyClass"] = "auth-page";
-        ViewData["HideTopNav"] = true;
-        ViewData["VerifyEmail"] = email ?? string.Empty;
-        ViewData["VerifySent"] = sent;
-        ViewData["FallbackCode"] = fallbackCode ?? string.Empty;
-        ViewData["VerifyError"] = errorMessage ?? string.Empty;
-        return View();
-    }
-
-    [HttpPost]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> VerifyCode(string lang = "tr", string email = "", string code = "")
-    {
-        var currentLang = NormalizeLang(lang);
-        var normalizedEmail = email.Trim().ToLowerInvariant();
-        var user = await _dbContext.AppUsers.FirstOrDefaultAsync(x => x.Email.ToLower() == normalizedEmail);
-        if (user is null)
-        {
-            return RedirectToAction(nameof(VerifyNotice), new
-            {
-                lang = currentLang,
-                email = normalizedEmail,
-                sent = false,
-                fallbackCode = "",
-                errorMessage = currentLang == "en" ? "Code is invalid. Try again." : "Kod gecersiz. Tekrar dene."
-            });
-        }
-
-        if (user.EmailVerified)
-        {
-            await SignInAsync(user, true);
-            return RedirectToAction("Index", "Home", new { lang = currentLang, kategori = MedyaKategori.Film });
-        }
-
-        if (string.IsNullOrWhiteSpace(user.EmailVerificationToken))
-        {
-            user.EmailVerificationToken = GenerateVerificationCode();
-            user.EmailVerificationExpiresAt = DateTime.UtcNow.AddMinutes(10);
-            await _dbContext.SaveChangesAsync();
-        }
-
-        var normalizedCode = (code ?? string.Empty).Trim();
-        var isExpired = user.EmailVerificationExpiresAt is null || user.EmailVerificationExpiresAt < DateTime.UtcNow;
-        if (isExpired)
-        {
-            user.EmailVerificationToken = GenerateVerificationCode();
-            user.EmailVerificationExpiresAt = DateTime.UtcNow.AddMinutes(10);
-            await _dbContext.SaveChangesAsync();
-
-            var resent = await TrySendVerificationEmailAsync(user.Email, user.EmailVerificationToken, currentLang);
-            return RedirectToAction(nameof(VerifyNotice), new
-            {
-                lang = currentLang,
-                email = normalizedEmail,
-                sent = resent,
-                fallbackCode = resent ? "" : user.EmailVerificationToken,
-                errorMessage = currentLang == "en"
-                    ? "Code expired. New code sent."
-                    : "Kodun suresi doldu. Yeni kod gonderildi."
-            });
-        }
-
-        if (!string.Equals(user.EmailVerificationToken, normalizedCode, StringComparison.Ordinal))
-        {
-            return RedirectToAction(nameof(VerifyNotice), new
-            {
-                lang = currentLang,
-                email = normalizedEmail,
-                sent = true,
-                fallbackCode = "",
-                errorMessage = currentLang == "en"
-                    ? "Code is wrong. Please try again."
-                    : "Kod yanlis. Lutfen tekrar dene."
-            });
-        }
-
-        user.EmailVerified = true;
-        user.EmailVerificationToken = null;
-        user.EmailVerificationExpiresAt = null;
-        await _dbContext.SaveChangesAsync();
-
-        await SignInAsync(user, true);
-        return RedirectToAction("Index", "Home", new { lang = currentLang, kategori = MedyaKategori.Film });
-    }
-
-    [HttpPost]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> ResendVerifyCode(string lang = "tr", string email = "")
-    {
-        var currentLang = NormalizeLang(lang);
-        var normalizedEmail = email.Trim().ToLowerInvariant();
-        var user = await _dbContext.AppUsers.FirstOrDefaultAsync(x => x.Email.ToLower() == normalizedEmail);
-        if (user is null)
-        {
-            return RedirectToAction(nameof(Register), new { lang = currentLang });
-        }
-
-        if (user.EmailVerified)
-        {
-            await SignInAsync(user, true);
-            return RedirectToAction("Index", "Home", new { lang = currentLang, kategori = MedyaKategori.Film });
-        }
-
-        user.EmailVerificationToken = GenerateVerificationCode();
-        user.EmailVerificationExpiresAt = DateTime.UtcNow.AddMinutes(10);
-        await _dbContext.SaveChangesAsync();
-
-        var sent = await TrySendVerificationEmailAsync(user.Email, user.EmailVerificationToken, currentLang);
-        return RedirectToAction(nameof(VerifyNotice), new
-        {
-            lang = currentLang,
-            email = user.Email,
-            sent,
-            fallbackCode = sent ? null : user.EmailVerificationToken,
-            errorMessage = ""
-        });
-    }
-
     [Authorize]
     [HttpPost]
     [ValidateAntiForgeryToken]
+    [EnableRateLimiting("auth")]
     public async Task<IActionResult> DeleteAccount(DeleteAccountViewModel model)
     {
         var lang = NormalizeLang(model.Lang);
@@ -372,15 +187,9 @@ public class AccountController : Controller
             return RedirectToAction(nameof(Login), new { lang });
         }
 
-        if (string.IsNullOrWhiteSpace(user.PasswordHash))
-        {
-            TempData["AccountDeleteError"] = lang == "en"
-                ? "Google account deletion from this button is disabled. Contact support."
-                : "Google hesabi icin bu butondan silme kapali.";
-            return RedirectBackOrProfile(lang);
-        }
-
-        var verify = _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, model.Password ?? string.Empty);
+        var verify = string.IsNullOrWhiteSpace(user.PasswordHash)
+            ? PasswordVerificationResult.Failed
+            : _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, model.Password ?? string.Empty);
         if (verify == PasswordVerificationResult.Failed)
         {
             TempData["AccountDeleteError"] = lang == "en" ? "Wrong password." : "Parola yanlis.";
@@ -394,6 +203,8 @@ public class AccountController : Controller
         {
             _dbContext.AppUserMedias.Remove(media);
         }
+        _dbContext.Friendships.RemoveRange(_dbContext.Friendships.Where(x => x.RequesterId == user.Id || x.AddresseeId == user.Id));
+        _dbContext.DirectMessages.RemoveRange(_dbContext.DirectMessages.Where(x => x.SenderId == user.Id || x.ReceiverId == user.Id));
         _dbContext.AppUsers.Remove(user);
         await _dbContext.SaveChangesAsync();
 
@@ -409,93 +220,16 @@ public class AccountController : Controller
 
     [Authorize]
     [HttpGet]
-    public async Task<IActionResult> Profile(string lang = "tr")
+    public IActionResult Profile(string lang = "tr")
     {
-        var currentLang = NormalizeLang(lang);
-        var userId = GetCurrentUserId();
-        if (userId is null)
+        // Kendi profilin artik herkesin gordugu profil sayfasiyla ayni (/u/kullaniciadi)
+        var name = User.Identity?.Name;
+        if (string.IsNullOrWhiteSpace(name))
         {
-            return RedirectToAction(nameof(Login), new { lang = currentLang });
+            return RedirectToAction(nameof(Login), new { lang = NormalizeLang(lang) });
         }
 
-        var user = await _dbContext.AppUsers.FirstOrDefaultAsync(x => x.Id == userId.Value);
-        if (user is null)
-        {
-            await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-            return RedirectToAction(nameof(Login), new { lang = currentLang });
-        }
-
-        var watchedCounts = await _dbContext.MedyaOgeleri
-            .Where(x => x.AppUserId == user.Id && x.Izlendi)
-            .GroupBy(x => x.Kategori)
-            .Select(g => new { Kategori = g.Key, Count = g.Count() })
-            .ToListAsync();
-
-        var mukler = await _dbContext.MedyaOgeleri
-            .Where(x => x.AppUserId == user.Id && x.Izlendi && x.DegerlendirmeSeviyesi == 6)
-            .GroupBy(x => x.Kategori)
-            .Select(g => new
-            {
-                Kategori = g.Key,
-                Ad = g.OrderByDescending(x => x.OlusturmaTarihi).Select(x => x.Ad).FirstOrDefault(),
-                PosterUrl = g.OrderByDescending(x => x.OlusturmaTarihi).Select(x => x.PosterUrl).FirstOrDefault()
-            })
-            .ToListAsync();
-
-        int CountFor(MedyaKategori k) => watchedCounts.FirstOrDefault(x => x.Kategori == k)?.Count ?? 0;
-        string MukFor(MedyaKategori k) => mukler.FirstOrDefault(x => x.Kategori == k)?.Ad ?? "-";
-        string? MukPosterFor(MedyaKategori k) => mukler.FirstOrDefault(x => x.Kategori == k)?.PosterUrl;
-
-        ViewData["Lang"] = currentLang;
-        ViewData["BodyClass"] = "profile-page";
-
-        var media = await _dbContext.AppUserMedias.AsNoTracking().FirstOrDefaultAsync(x => x.AppUserId == user.Id);
-        var coverPath = string.IsNullOrWhiteSpace(user.CoverImagePath) && media?.CoverBytes is { Length: > 0 }
-            ? BuildProfileMediaUrl(user.Id, "cover", media.UpdatedAt)
-            : user.CoverImagePath;
-        var avatarPath = string.IsNullOrWhiteSpace(user.AvatarImagePath) && media?.AvatarBytes is { Length: > 0 }
-            ? BuildProfileMediaUrl(user.Id, "avatar", media.UpdatedAt)
-            : user.AvatarImagePath;
-
-        var vm = new ProfileViewModel
-        {
-            Lang = currentLang,
-            DisplayName = string.IsNullOrWhiteSpace(user.UserName) ? user.Email : user.UserName,
-            CoverImagePath = coverPath,
-            AvatarImagePath = avatarPath,
-            AvatarZoom = user.AvatarZoom <= 0 ? 1.0 : user.AvatarZoom,
-            AvatarPosX = Math.Clamp(user.AvatarPosX, 0, 100),
-            AvatarPosY = Math.Clamp(user.AvatarPosY, 0, 100),
-            AnimeCount = CountFor(MedyaKategori.Anime),
-            MangaCount = CountFor(MedyaKategori.Manga),
-            KitapCount = CountFor(MedyaKategori.Kitap),
-            DiziCount = CountFor(MedyaKategori.Dizi),
-            FilmCount = CountFor(MedyaKategori.Film),
-            OyunCount = CountFor(MedyaKategori.Oyun),
-            CizgiFilmCount = CountFor(MedyaKategori.CizgiFilm),
-            CizgiRomanCount = CountFor(MedyaKategori.CizgiRoman),
-            WebtoonCount = CountFor(MedyaKategori.Webtoon),
-            AnimeMuk = MukFor(MedyaKategori.Anime),
-            AnimeMukPoster = MukPosterFor(MedyaKategori.Anime),
-            MangaMuk = MukFor(MedyaKategori.Manga),
-            MangaMukPoster = MukPosterFor(MedyaKategori.Manga),
-            KitapMuk = MukFor(MedyaKategori.Kitap),
-            KitapMukPoster = MukPosterFor(MedyaKategori.Kitap),
-            DiziMuk = MukFor(MedyaKategori.Dizi),
-            DiziMukPoster = MukPosterFor(MedyaKategori.Dizi),
-            FilmMuk = MukFor(MedyaKategori.Film),
-            FilmMukPoster = MukPosterFor(MedyaKategori.Film),
-            OyunMuk = MukFor(MedyaKategori.Oyun),
-            OyunMukPoster = MukPosterFor(MedyaKategori.Oyun),
-            CizgiFilmMuk = MukFor(MedyaKategori.CizgiFilm),
-            CizgiFilmMukPoster = MukPosterFor(MedyaKategori.CizgiFilm),
-            CizgiRomanMuk = MukFor(MedyaKategori.CizgiRoman),
-            CizgiRomanMukPoster = MukPosterFor(MedyaKategori.CizgiRoman),
-            WebtoonMuk = MukFor(MedyaKategori.Webtoon),
-            WebtoonMukPoster = MukPosterFor(MedyaKategori.Webtoon)
-        };
-
-        return View(vm);
+        return RedirectToAction("UserProfile", "Social", new { userName = name, lang = NormalizeLang(lang) });
     }
 
     [Authorize]
@@ -566,7 +300,8 @@ public class AccountController : Controller
         }
 
         await _dbContext.SaveChangesAsync();
-        return RedirectToAction(nameof(Profile), new { lang = currentLang });
+        KategoriSecici.Services.NavAvatarService.Invalidate(HttpContext.RequestServices.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>(), user.Id);
+        return RedirectToAction("UserProfile", "Social", new { userName = user.UserName, lang = currentLang });
     }
 
     [Authorize]
@@ -673,7 +408,37 @@ public class AccountController : Controller
 
         await using var stream = new MemoryStream();
         await file.CopyToAsync(stream);
-        return (stream.ToArray(), file.ContentType ?? "image/jpeg");
+        var bytes = stream.ToArray();
+
+        // Dosyanin gercekten resim oldugunu icerigine bakarak dogrula (uzanti/ContentType taklit edilebilir)
+        var detected = DetectImageType(bytes);
+        if (detected is null)
+        {
+            return null;
+        }
+
+        return (bytes, detected);
+    }
+
+    private static string? DetectImageType(byte[] b)
+    {
+        if (b.Length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF)
+        {
+            return "image/jpeg";
+        }
+
+        if (b.Length >= 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47)
+        {
+            return "image/png";
+        }
+
+        if (b.Length >= 12 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 &&
+            b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50)
+        {
+            return "image/webp";
+        }
+
+        return null;
     }
 
     private static string BuildProfileMediaUrl(int userId, string type, DateTime updatedAtUtc)
@@ -713,96 +478,5 @@ public class AccountController : Controller
         return filtered.Length > 40 ? filtered[..40] : filtered;
     }
 
-    private async Task<string> GenerateUniqueUserNameAsync(string seed)
-    {
-        var baseName = NormalizeUserName(seed);
-        if (string.IsNullOrWhiteSpace(baseName))
-        {
-            baseName = "kullanici";
-        }
-
-        var candidate = baseName;
-        var i = 1;
-        while (await _dbContext.AppUsers.AnyAsync(x => x.UserName.ToLower() == candidate.ToLower()))
-        {
-            candidate = $"{baseName}{i}";
-            if (candidate.Length > 40)
-            {
-                candidate = candidate[..40];
-            }
-            i++;
-        }
-
-        return candidate;
-    }
-
-    private async Task<string> GenerateUniquePlaceholderEmailAsync(string userName)
-    {
-        var baseName = NormalizeUserName(userName);
-        if (string.IsNullOrWhiteSpace(baseName))
-        {
-            baseName = "kullanici";
-        }
-
-        var candidate = $"{baseName}@local.kategorisecici";
-        var i = 1;
-        while (await _dbContext.AppUsers.AnyAsync(x => x.Email.ToLower() == candidate.ToLower()))
-        {
-            candidate = $"{baseName}{i}@local.kategorisecici";
-            i++;
-        }
-
-        return candidate.ToLowerInvariant();
-    }
-
-    private async Task<bool> TrySendVerificationEmailAsync(string toEmail, string verificationCode, string lang)
-    {
-        try
-        {
-            var smtpHost = _configuration["Smtp:Host"] ?? Environment.GetEnvironmentVariable("SMTP_HOST");
-            var smtpPortRaw = _configuration["Smtp:Port"] ?? Environment.GetEnvironmentVariable("SMTP_PORT");
-            var smtpUser = _configuration["Smtp:User"] ?? Environment.GetEnvironmentVariable("SMTP_USER");
-            var smtpPass = _configuration["Smtp:Pass"] ?? Environment.GetEnvironmentVariable("SMTP_PASS");
-            var smtpFrom = _configuration["Smtp:From"] ?? Environment.GetEnvironmentVariable("SMTP_FROM");
-
-            if (string.IsNullOrWhiteSpace(smtpHost) || string.IsNullOrWhiteSpace(smtpPortRaw) || string.IsNullOrWhiteSpace(smtpFrom))
-            {
-                return false;
-            }
-
-            if (!int.TryParse(smtpPortRaw, out var smtpPort))
-            {
-                return false;
-            }
-
-            using var smtp = new SmtpClient(smtpHost, smtpPort)
-            {
-                EnableSsl = true
-            };
-
-            if (!string.IsNullOrWhiteSpace(smtpUser) && !string.IsNullOrWhiteSpace(smtpPass))
-            {
-                smtp.Credentials = new NetworkCredential(smtpUser, smtpPass);
-            }
-
-            var subject = lang == "en" ? "Verify your KategoriSecici e-mail" : "KategoriSecici e-posta dogrulama";
-            var body = lang == "en"
-                ? $"Your KategoriSecici verification code: {verificationCode}\nThis code expires in 10 minutes."
-                : $"KategoriSecici dogrulama kodun: {verificationCode}\nBu kod 10 dakika icinde gecerlidir.";
-
-            using var message = new MailMessage(smtpFrom, toEmail, subject, body);
-            await smtp.SendMailAsync(message);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static string GenerateVerificationCode()
-    {
-        return Random.Shared.Next(100000, 999999).ToString();
-    }
 }
 

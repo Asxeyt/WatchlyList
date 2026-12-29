@@ -17,7 +17,10 @@
         MedyaKategori.Kitap,
         MedyaKategori.Dizi,
         MedyaKategori.Film,
-        MedyaKategori.Oyun
+        MedyaKategori.Oyun,
+        MedyaKategori.CizgiFilm,
+        MedyaKategori.CizgiRoman,
+        MedyaKategori.Webtoon
     };
 
     string KategoriAdi(MedyaKategori k) => k switch
@@ -26,6 +29,9 @@
         MedyaKategori.Dizi => T("Dizi", "Series"),
         MedyaKategori.Film => T("Film", "Movie"),
         MedyaKategori.Oyun => T("Oyun", "Game"),
+        MedyaKategori.CizgiFilm => T("Cizgi Film", "Cartoon"),
+        MedyaKategori.CizgiRoman => T("Cizgi Roman", "Comic"),
+        MedyaKategori.Webtoon => "Webtoon",
         _ => k.ToString()
     };
 }
@@ -56,6 +62,9 @@
             <li>@T("Dizi: Dark", "Series: Dark")</li>
             <li>@T("Film: Interstellar", "Movie: Interstellar")</li>
             <li>@T("Oyun: The Witcher 3", "Game: The Witcher 3")</li>
+            <li>@T("Cizgi Film: Shrek", "Cartoon: Shrek")</li>
+            <li>@T("Cizgi Roman: Batman: Year One", "Comic: Batman: Year One")</li>
+            <li>@T("Webtoon: Tower of God", "Webtoon: Tower of God")</li>
         </ul>
     </div>
 </div>

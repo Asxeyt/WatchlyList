@@ -1,8 +1,30 @@
+using KategoriSecici.Models;
 namespace KategoriSecici.ViewModels;
 
 public class ProfileViewModel
 {
     public string Lang { get; set; } = "tr";
+
+    public int UserId { get; set; }
+
+    public string UserName { get; set; } = string.Empty;
+
+    public string? Bio { get; set; }
+
+    public DateTime JoinedAt { get; set; }
+
+    /// <summary>Profil, bakan kisinin kendi profili mi?</summary>
+    public bool IsOwner { get; set; }
+
+    public FriendState FriendState { get; set; }
+
+    public int? FriendshipId { get; set; }
+
+    public int FriendCount { get; set; }
+
+    public List<UserCardViewModel> FriendsPreview { get; set; } = new();
+
+    public List<ProfileListGroup> Lists { get; set; } = new();
 
     public string DisplayName { get; set; } = "Profil";
 
@@ -26,6 +48,8 @@ public class ProfileViewModel
     public int CizgiRomanCount { get; set; }
     public int WebtoonCount { get; set; }
 
+    /// <summary>Kategori basina MUK eseri (detay sayfasina baglanti icin).</summary>
+    public Dictionary<MedyaKategori, MedyaOgesi> MukItems { get; set; } = new();
     public string AnimeMuk { get; set; } = "-";
     public string? AnimeMukPoster { get; set; }
     public string MangaMuk { get; set; } = "-";

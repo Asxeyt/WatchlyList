@@ -1,0 +1,64 @@
+@model KategoriSecici.ViewModels.UserCardViewModel
+@using KategoriSecici.ViewModels
+@{
+    var lang = ViewData["Lang"] as string ?? "tr";
+    string T(string tr, string en) => lang == "en" ? en : tr;
+    var returnUrl = Context.Request.Path + Context.Request.QueryString;
+}
+<div class="social-card">
+    <a class="social-card-user" href="/u/@Uri.EscapeDataString(Model.UserName)?lang=@lang">
+        @if (!string.IsNullOrWhiteSpace(Model.AvatarUrl))
+        {
+            <img src="@Model.AvatarUrl" alt="" class="social-avatar" loading="lazy" />
+        }
+        else
+        {
+            <span class="social-avatar social-avatar-fallback">@Model.UserName[..1].ToUpperInvariant()</span>
+        }
+        <span class="social-card-text">
+            <span class="social-card-name">@Model.UserName</span>
+            @if (!string.IsNullOrWhiteSpace(Model.Bio))
+            {
+                <span class="social-card-bio">@(Model.Bio.Length > 80 ? Model.Bio[..80] + "…" : Model.Bio)</span>
+            }
+        </span>
+    </a>
+    <div class="social-card-actions">
+        @switch (Model.State)
+        {
+            case FriendState.Friends:
+                <a class="btn btn-sm btn-warning" href="/Sohbet/Dm/@Uri.EscapeDataString(Model.UserName)?lang=@lang">@T("Mesaj", "Message")</a>
+                break;
+            case FriendState.RequestReceived:
+                <form asp-controller="Social" asp-action="AcceptFriend" method="post" class="d-inline">
+                    <input type="hidden" name="id" value="@Model.FriendshipId" />
+                    <input type="hidden" name="lang" value="@lang" />
+                    <input type="hidden" name="returnUrl" value="@returnUrl" />
+                    <button class="btn btn-sm btn-success">@T("Kabul et", "Accept")</button>
+                </form>
+                <form asp-controller="Social" asp-action="RemoveFriend" method="post" class="d-inline">
+                    <input type="hidden" name="id" value="@Model.FriendshipId" />
+                    <input type="hidden" name="lang" value="@lang" />
+                    <input type="hidden" name="returnUrl" value="@returnUrl" />
+                    <button class="btn btn-sm btn-outline-secondary">@T("Reddet", "Decline")</button>
+                </form>
+                break;
+            case FriendState.RequestSent:
+                <form asp-controller="Social" asp-action="RemoveFriend" method="post" class="d-inline">
+                    <input type="hidden" name="id" value="@Model.FriendshipId" />
+                    <input type="hidden" name="lang" value="@lang" />
+                    <input type="hidden" name="returnUrl" value="@returnUrl" />
+                    <button class="btn btn-sm btn-outline-secondary">@T("Istegi geri cek", "Cancel request")</button>
+                </form>
+                break;
+            default:
+                <form asp-controller="Social" asp-action="AddFriend" method="post" class="d-inline">
+                    <input type="hidden" name="userName" value="@Model.UserName" />
+                    <input type="hidden" name="lang" value="@lang" />
+                    <input type="hidden" name="returnUrl" value="@returnUrl" />
+                    <button class="btn btn-sm btn-warning">@T("Arkadas ekle", "Add friend")</button>
+                </form>
+                break;
+        }
+    </div>
+</div>

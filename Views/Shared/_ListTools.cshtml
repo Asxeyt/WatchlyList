@@ -1,0 +1,16 @@
+@* Liste ustu arama + siralama. Model: hedef listenin CSS secicisi. Davranis site.js icinde. *@
+@model string
+@{
+    var en = (ViewData["Lang"] as string) == "en";
+    string T(string tr, string e) => en ? e : tr;
+}
+<div class="list-tools" data-list-tools="@Model">
+    <input type="search" class="form-control" data-list-search autocomplete="off"
+           placeholder="@T("Listede ara...", "Search the list...")" aria-label="@T("Listede ara", "Search the list")" />
+    <select class="form-select" data-list-sort aria-label="@T("Sirala", "Sort")">
+        <option value="new">@T("En yeniden en eskiye", "Newest to oldest")</option>
+        <option value="old">@T("En eskiden en yeniye", "Oldest to newest")</option>
+        <option value="az">@T("Alfabetik (A-Z)", "Alphabetical (A-Z)")</option>
+    </select>
+    <p class="list-tools-empty" data-list-empty hidden>@T("Aramana uyan eser yok.", "Nothing matches your search.")</p>
+</div>

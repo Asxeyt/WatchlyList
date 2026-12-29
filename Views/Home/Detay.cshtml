@@ -66,6 +66,7 @@
                         <input type="hidden" name="YeniOgeKonu" value="@Model.Konu" />
                         <input type="hidden" name="YeniOgePuan" value="@Model.Puan" />
                         <input type="hidden" name="YeniOgeFiyat" value="@Model.Fiyat" />
+                        <input type="hidden" name="YeniOgeCatalogId" value="@Model.CatalogId" />
                         <button type="submit" class="btn btn-primary">@T("Listeye Ekle", "Add to List")</button>
                     </form>
                 }
@@ -204,7 +205,8 @@
                        asp-action="Detay"
                        asp-route-lang="@Model.Dil"
                        asp-route-kategori="@Model.Kategori"
-                       asp-route-ad="@s.Name">
+                       asp-route-ad="@s.Name"
+                       asp-route-catalogId="@s.CatalogId">
                         @if (!string.IsNullOrWhiteSpace(s.PosterUrl))
                         {
                             <img src="@s.PosterUrl" alt="@s.Name" loading="lazy" />

@@ -1,0 +1,441 @@
+@model KategoriSecici.ViewModels.ProfileViewModel
+@{
+    var isEn = Model.Lang == "en";
+    ViewData["Title"] = Model.UserName;
+    string T(string tr, string en) => isEn ? en : tr;
+    string KategoriAdi(KategoriSecici.Models.MedyaKategori k) => k switch
+    {
+        KategoriSecici.Models.MedyaKategori.Anime => "Anime",
+        KategoriSecici.Models.MedyaKategori.Manga => "Manga",
+        KategoriSecici.Models.MedyaKategori.Kitap => T("Kitap", "Books"),
+        KategoriSecici.Models.MedyaKategori.Dizi => T("Dizi", "Series"),
+        KategoriSecici.Models.MedyaKategori.Film => T("Film", "Movies"),
+        KategoriSecici.Models.MedyaKategori.Oyun => T("Oyun", "Games"),
+        KategoriSecici.Models.MedyaKategori.CizgiFilm => T("Cizgi Film", "Cartoons"),
+        KategoriSecici.Models.MedyaKategori.CizgiRoman => T("Cizgi Roman", "Comics"),
+        KategoriSecici.Models.MedyaKategori.Webtoon => "Webtoon",
+        _ => k.ToString()
+    };
+    string DetayUrl(KategoriSecici.Models.MedyaOgesi m)
+    {
+        var url = $"/Home/Detay?lang={Model.Lang}&kategori={m.Kategori}&ad={Uri.EscapeDataString(m.Ad ?? "")}";
+        if (m.CatalogItemId is > 0) url += $"&catalogId={m.CatalogItemId}";
+        if (Model.IsOwner) url += $"&id={m.Id}";
+        return url;
+    }
+    string Etiket(int? level) => level switch
+    {
+        1 => T("Cok Kotu", "Very Bad"),
+        2 => T("Kotu", "Bad"),
+        3 => T("Orta", "Mid"),
+        4 => T("Iyi", "Good"),
+        5 => T("Cok Iyi", "Very Good"),
+        6 => "MUK",
+        _ => ""
+    };
+    var returnUrl = Context.Request.Path + Context.Request.QueryString;
+
+    var coverStyle = string.IsNullOrWhiteSpace(Model.CoverImagePath)
+        ? "background-image: linear-gradient(135deg, #0b1222, #0f172a 55%, #1e293b);"
+        : $"background-image: linear-gradient(rgba(2,6,23,.32), rgba(2,6,23,.75)), url('{Model.CoverImagePath}');";
+}
+
+<section class="profile-shell">
+    <div class="profile-hero" style="@coverStyle">
+        @if (Model.IsOwner)
+        {
+        <form asp-controller="Account" asp-action="UploadProfileMedia" method="post" enctype="multipart/form-data" class="profile-upload-form">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="lang" value="@Model.Lang" />
+            <label class="btn btn-sm btn-outline-light">
+                @T("Kapak fotografi sec", "Choose cover")
+                <input type="file" name="coverFile" class="d-none" accept=".jpg,.jpeg,.png,.webp" onchange="this.form.submit()" />
+            </label>
+        </form>
+        }
+    </div>
+
+    <div class="profile-header-card">
+        <div class="profile-avatar-wrap">
+            @if (!string.IsNullOrWhiteSpace(Model.AvatarImagePath))
+            {
+                <img src="@Model.AvatarImagePath" alt="avatar" class="profile-avatar-lg" />
+            }
+            else
+            {
+                <div class="profile-avatar-lg profile-avatar-fallback">
+                    @(Model.DisplayName.Length > 0 ? Model.DisplayName[0].ToString().ToUpper() : "P")
+                </div>
+            }
+            @if (Model.IsOwner)
+            {
+            <form asp-controller="Account" asp-action="UploadProfileMedia" method="post" enctype="multipart/form-data" class="profile-avatar-upload">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="lang" value="@Model.Lang" />
+                <label class="btn btn-sm btn-warning">
+                    @T("Profil fotosu sec", "Choose avatar")
+                    <input type="file" name="avatarFile" class="d-none" accept=".jpg,.jpeg,.png,.webp" onchange="this.form.submit()" />
+                </label>
+            </form>
+            }
+        </div>
+
+        <div class="profile-title-area">
+            <h1 class="profile-name-lg">@Model.UserName</h1>
+            <p class="profile-subtitle">
+                @Model.FriendCount @T("arkadas", Model.FriendCount == 1 ? "friend" : "friends")
+                · @T("Katilma", "Joined"): @Model.JoinedAt.ToString(isEn ? "MMM yyyy" : "MM.yyyy")
+            </p>
+        </div>
+
+        <div class="profile-actions">
+            @if (Model.IsOwner)
+            {
+                <a class="btn btn-sm btn-outline-light" href="/Social/Friends?lang=@Model.Lang">@T("Arkadaslarim", "My friends")</a>
+                <a class="btn btn-sm btn-outline-light" href="/Sohbet?lang=@Model.Lang">@T("Sohbet", "Chat")</a>
+            }
+            else
+            {
+                @switch (Model.FriendState)
+                {
+                    case KategoriSecici.ViewModels.FriendState.Friends:
+                        <a class="btn btn-sm btn-warning" href="/Sohbet/Dm/@Uri.EscapeDataString(Model.UserName)?lang=@Model.Lang">@T("Mesaj gonder", "Send message")</a>
+                        <form asp-controller="Social" asp-action="RemoveFriend" method="post" class="d-inline" onsubmit="return confirm('@T("Arkadasliktan cikarilsin mi?", "Remove friend?")')">
+                            <input type="hidden" name="id" value="@Model.FriendshipId" />
+                            <input type="hidden" name="lang" value="@Model.Lang" />
+                            <input type="hidden" name="returnUrl" value="@returnUrl" />
+                            <button class="btn btn-sm btn-outline-light">@T("Arkadasliktan cikar", "Unfriend")</button>
+                        </form>
+                        break;
+                    case KategoriSecici.ViewModels.FriendState.RequestReceived:
+                        <form asp-controller="Social" asp-action="AcceptFriend" method="post" class="d-inline">
+                            <input type="hidden" name="id" value="@Model.FriendshipId" />
+                            <input type="hidden" name="lang" value="@Model.Lang" />
+                            <input type="hidden" name="returnUrl" value="@returnUrl" />
+                            <button class="btn btn-sm btn-success">@T("Istegi kabul et", "Accept request")</button>
+                        </form>
+                        <form asp-controller="Social" asp-action="RemoveFriend" method="post" class="d-inline">
+                            <input type="hidden" name="id" value="@Model.FriendshipId" />
+                            <input type="hidden" name="lang" value="@Model.Lang" />
+                            <input type="hidden" name="returnUrl" value="@returnUrl" />
+                            <button class="btn btn-sm btn-outline-light">@T("Reddet", "Decline")</button>
+                        </form>
+                        break;
+                    case KategoriSecici.ViewModels.FriendState.RequestSent:
+                        <form asp-controller="Social" asp-action="RemoveFriend" method="post" class="d-inline">
+                            <input type="hidden" name="id" value="@Model.FriendshipId" />
+                            <input type="hidden" name="lang" value="@Model.Lang" />
+                            <input type="hidden" name="returnUrl" value="@returnUrl" />
+                            <button class="btn btn-sm btn-outline-light">@T("Istek gonderildi · geri cek", "Request sent · cancel")</button>
+                        </form>
+                        break;
+                    default:
+                        <form asp-controller="Social" asp-action="AddFriend" method="post" class="d-inline">
+                            <input type="hidden" name="userName" value="@Model.UserName" />
+                            <input type="hidden" name="lang" value="@Model.Lang" />
+                            <input type="hidden" name="returnUrl" value="@returnUrl" />
+                            <button class="btn btn-sm btn-warning">@T("Arkadas ekle", "Add friend")</button>
+                        </form>
+                        break;
+                }
+            }
+        </div>
+    </div>
+
+    <div class="profile-bio">
+        <h2 class="h6 mb-2">@T("Hakkinda", "About")</h2>
+        @if (Model.IsOwner)
+        {
+            <div id="bioView" class="profile-bio-text">@(string.IsNullOrWhiteSpace(Model.Bio) ? T("Henuz bir sey yazmadin. Kendinden bahset!", "You haven't written anything yet. Tell people about yourself!") : Model.Bio)</div>
+            <button type="button" class="btn btn-sm btn-outline-light mt-2" id="bioEditBtn">@T("Duzenle", "Edit")</button>
+            <form asp-controller="Social" asp-action="UpdateBio" method="post" id="bioForm" class="d-none mt-2">
+                <input type="hidden" name="lang" value="@Model.Lang" />
+                <textarea name="bio" class="form-control" rows="4" maxlength="500" placeholder="@T("Neler izlersin, en sevdigin seriler...", "What you watch, favorite series...")">@Model.Bio</textarea>
+                <div class="d-flex gap-2 mt-2 align-items-center">
+                    <button class="btn btn-sm btn-warning">@T("Kaydet", "Save")</button>
+                    <button type="button" class="btn btn-sm btn-outline-light" id="bioCancelBtn">@T("Vazgec", "Cancel")</button>
+                    <small class="ms-auto opacity-75">@T("En fazla 500 karakter", "Max 500 characters")</small>
+                </div>
+            </form>
+        }
+        else
+        {
+            <div class="profile-bio-text">@(string.IsNullOrWhiteSpace(Model.Bio) ? "—" : Model.Bio)</div>
+        }
+    </div>
+
+    <div class="profile-stats-grid">
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.AnimeCount</div>
+            <div class="profile-stat-label">Anime</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.MangaCount</div>
+            <div class="profile-stat-label">Manga</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.KitapCount</div>
+            <div class="profile-stat-label">@T("Kitap", "Book")</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.DiziCount</div>
+            <div class="profile-stat-label">@T("Dizi", "Series")</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.FilmCount</div>
+            <div class="profile-stat-label">@T("Film", "Movie")</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.OyunCount</div>
+            <div class="profile-stat-label">@T("Oyun", "Game")</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.CizgiFilmCount</div>
+            <div class="profile-stat-label">@T("Cizgi Film", "Cartoon")</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.CizgiRomanCount</div>
+            <div class="profile-stat-label">@T("Cizgi Roman", "Comic")</div>
+        </article>
+        <article class="profile-stat-card">
+            <div class="profile-stat-number">@Model.WebtoonCount</div>
+            <div class="profile-stat-label">Webtoon</div>
+        </article>
+    </div>
+
+    <div class="profile-future-space p-3">
+        <h2 class="h5 mb-3">@T("Mukemmel Secimlerim (MUK)", "My Perfect Picks (MUK)")</h2>
+        <div class="muk-grid">
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.Anime, out var mukAnime))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukAnime)">
+                <div class="muk-label">Anime</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.AnimeMukPoster) ? "/images/watchly-logo.png" : Model.AnimeMukPoster)" alt="@Model.AnimeMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.AnimeMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">Anime</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.AnimeMukPoster) ? "/images/watchly-logo.png" : Model.AnimeMukPoster)" alt="@Model.AnimeMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.AnimeMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.Manga, out var mukManga))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukManga)">
+                <div class="muk-label">Manga</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.MangaMukPoster) ? "/images/watchly-logo.png" : Model.MangaMukPoster)" alt="@Model.MangaMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.MangaMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">Manga</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.MangaMukPoster) ? "/images/watchly-logo.png" : Model.MangaMukPoster)" alt="@Model.MangaMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.MangaMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.Webtoon, out var mukWebtoon))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukWebtoon)">
+                <div class="muk-label">Webtoon</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.WebtoonMukPoster) ? "/images/watchly-logo.png" : Model.WebtoonMukPoster)" alt="@Model.WebtoonMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.WebtoonMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">Webtoon</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.WebtoonMukPoster) ? "/images/watchly-logo.png" : Model.WebtoonMukPoster)" alt="@Model.WebtoonMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.WebtoonMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.Kitap, out var mukKitap))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukKitap)">
+                <div class="muk-label">@T("Kitap", "Book")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.KitapMukPoster) ? "/images/watchly-logo.png" : Model.KitapMukPoster)" alt="@Model.KitapMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.KitapMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">@T("Kitap", "Book")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.KitapMukPoster) ? "/images/watchly-logo.png" : Model.KitapMukPoster)" alt="@Model.KitapMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.KitapMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.CizgiRoman, out var mukCizgiRoman))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukCizgiRoman)">
+                <div class="muk-label">@T("Cizgi Roman", "Comic")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.CizgiRomanMukPoster) ? "/images/watchly-logo.png" : Model.CizgiRomanMukPoster)" alt="@Model.CizgiRomanMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.CizgiRomanMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">@T("Cizgi Roman", "Comic")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.CizgiRomanMukPoster) ? "/images/watchly-logo.png" : Model.CizgiRomanMukPoster)" alt="@Model.CizgiRomanMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.CizgiRomanMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.CizgiFilm, out var mukCizgiFilm))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukCizgiFilm)">
+                <div class="muk-label">@T("Cizgi Film", "Cartoon")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.CizgiFilmMukPoster) ? "/images/watchly-logo.png" : Model.CizgiFilmMukPoster)" alt="@Model.CizgiFilmMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.CizgiFilmMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">@T("Cizgi Film", "Cartoon")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.CizgiFilmMukPoster) ? "/images/watchly-logo.png" : Model.CizgiFilmMukPoster)" alt="@Model.CizgiFilmMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.CizgiFilmMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.Dizi, out var mukDizi))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukDizi)">
+                <div class="muk-label">@T("Dizi", "Series")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.DiziMukPoster) ? "/images/watchly-logo.png" : Model.DiziMukPoster)" alt="@Model.DiziMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.DiziMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">@T("Dizi", "Series")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.DiziMukPoster) ? "/images/watchly-logo.png" : Model.DiziMukPoster)" alt="@Model.DiziMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.DiziMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.Film, out var mukFilm))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukFilm)">
+                <div class="muk-label">@T("Film", "Movie")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.FilmMukPoster) ? "/images/watchly-logo.png" : Model.FilmMukPoster)" alt="@Model.FilmMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.FilmMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">@T("Film", "Movie")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.FilmMukPoster) ? "/images/watchly-logo.png" : Model.FilmMukPoster)" alt="@Model.FilmMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.FilmMuk</div>
+            </article>
+            }
+            @if (Model.MukItems.TryGetValue(KategoriSecici.Models.MedyaKategori.Oyun, out var mukOyun))
+            {
+            <a class="muk-card muk-card-link" href="@DetayUrl(mukOyun)">
+                <div class="muk-label">@T("Oyun", "Game")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.OyunMukPoster) ? "/images/watchly-logo.png" : Model.OyunMukPoster)" alt="@Model.OyunMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.OyunMuk</div>
+            </a>
+            }
+            else
+            {
+            <article class="muk-card">
+                <div class="muk-label">@T("Oyun", "Game")</div>
+                <img src="@(string.IsNullOrWhiteSpace(Model.OyunMukPoster) ? "/images/watchly-logo.png" : Model.OyunMukPoster)" alt="@Model.OyunMuk" class="muk-poster" loading="lazy" />
+                <div class="muk-name">@Model.OyunMuk</div>
+            </article>
+            }
+        </div>
+    </div>
+
+    <div class="profile-lists">
+        <h2 class="h5 mb-3">@(Model.IsOwner ? T("Listelerim", "My lists") : T("Listeleri", "Lists"))</h2>
+        @if (Model.Lists.Count == 0)
+        {
+            <p class="opacity-75 mb-0">@T("Listede henuz bir sey yok.", "Nothing in the lists yet.")</p>
+        }
+        else
+        {
+            <div class="profile-list-tabs" role="tablist">
+                @for (var i = 0; i < Model.Lists.Count; i++)
+                {
+                    var g = Model.Lists[i];
+                    <button type="button" class="profile-list-tab @(i == 0 ? "active" : "")" data-tab="list-@((int)g.Kategori)">@KategoriAdi(g.Kategori) <span>@g.Items.Count</span></button>
+                }
+            </div>
+            <partial name="_ListTools" model='".profile-list-panel"' />
+            @for (var i = 0; i < Model.Lists.Count; i++)
+            {
+                var g = Model.Lists[i];
+                <div class="profile-list-panel @(i == 0 ? "" : "d-none")" id="list-@((int)g.Kategori)">
+                    @foreach (var item in g.Items)
+                    {
+                        <a class="profile-list-item" data-name="@item.Ad" data-added="@item.OlusturmaTarihi.Ticks" title="@item.Ad" href="@DetayUrl(item)">
+                            <img src="@(string.IsNullOrWhiteSpace(item.PosterUrl) ? "/images/watchly-logo.png" : item.PosterUrl)" alt="@item.Ad" loading="lazy" />
+                            <div class="profile-list-name">@item.Ad</div>
+                            <div class="profile-list-status @(item.Izlendi ? "done" : "")">
+                                @if (item.Izlendi)
+                                {
+                                    @T("Bitti", "Done")@(item.DegerlendirmeSeviyesi.HasValue ? " · " + Etiket(item.DegerlendirmeSeviyesi) : "")
+                                }
+                                else
+                                {
+                                    @T("Listede", "Planned")
+                                }
+                            </div>
+                        </a>
+                    }
+                </div>
+            }
+        }
+    </div>
+
+    @if (Model.FriendsPreview.Count > 0)
+    {
+        <div class="profile-friends">
+            <h2 class="h5 mb-3">@T("Arkadaslar", "Friends") (@Model.FriendCount)</h2>
+            <div class="profile-friends-row">
+                @foreach (var f in Model.FriendsPreview)
+                {
+                    <a href="/u/@Uri.EscapeDataString(f.UserName)?lang=@Model.Lang" class="profile-friend" title="@f.UserName">
+                        @if (!string.IsNullOrWhiteSpace(f.AvatarUrl))
+                        {
+                            <img src="@f.AvatarUrl" alt="" class="social-avatar" loading="lazy" />
+                        }
+                        else
+                        {
+                            <span class="social-avatar social-avatar-fallback">@f.UserName[..1].ToUpperInvariant()</span>
+                        }
+                        <span>@f.UserName</span>
+                    </a>
+                }
+            </div>
+        </div>
+    }
+</section>
+
+@section Scripts {
+<script>
+  document.querySelectorAll('.profile-list-tab').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('.profile-list-tab').forEach(function (b) { b.classList.remove('active'); });
+      document.querySelectorAll('.profile-list-panel').forEach(function (p) { p.classList.add('d-none'); });
+      btn.classList.add('active');
+      document.getElementById(btn.dataset.tab).classList.remove('d-none');
+      document.dispatchEvent(new Event('list-tools:refresh'));
+    });
+  });
+  (function () {
+    var edit = document.getElementById('bioEditBtn');
+    if (!edit) return;
+    var form = document.getElementById('bioForm'), view = document.getElementById('bioView');
+    edit.addEventListener('click', function () { form.classList.remove('d-none'); view.classList.add('d-none'); edit.classList.add('d-none'); form.querySelector('textarea').focus(); });
+    document.getElementById('bioCancelBtn').addEventListener('click', function () { form.classList.add('d-none'); view.classList.remove('d-none'); edit.classList.remove('d-none'); });
+  })();
+</script>
+}

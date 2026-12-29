@@ -10,6 +10,8 @@ public class MedyaDetayViewModel
 
     public int? KayitId { get; set; }
 
+    public long? CatalogId { get; set; }
+
     public bool ListedeMi { get; set; }
 
     public bool TamamlandiMi { get; set; }

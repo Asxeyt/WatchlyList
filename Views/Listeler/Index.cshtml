@@ -1,0 +1,100 @@
+@using KategoriSecici.Models
+@model KategoriSecici.Controllers.ListelerViewModel
+@{
+    var lang = Model.Lang;
+    string T(string tr, string en) => lang == "en" ? en : tr;
+    string Ad(MedyaKategori k) => k switch
+    {
+        MedyaKategori.Anime => "Anime",
+        MedyaKategori.Manga => "Manga",
+        MedyaKategori.Kitap => T("Kitaplar", "Books"),
+        MedyaKategori.Film => T("Filmler", "Movies"),
+        MedyaKategori.Dizi => T("Diziler", "Series"),
+        MedyaKategori.Oyun => T("Oyunlar", "Games"),
+        MedyaKategori.CizgiFilm => T("Cizgi Filmler", "Cartoons"),
+        MedyaKategori.CizgiRoman => T("Cizgi Romanlar", "Comics"),
+        MedyaKategori.Webtoon => "Webtoon",
+        _ => k.ToString()
+    };
+    string Seviye(int? l) => l switch { 1 => T("Cok Kotu", "Very Bad"), 2 => T("Kotu", "Bad"), 3 => T("Orta", "Mid"), 4 => T("Iyi", "Good"), 5 => T("Cok Iyi", "Very Good"), 6 => "MUK", _ => "" };
+}
+<link rel="stylesheet" href="~/css/home.css" asp-append-version="true" />
+
+<div class="hm ls">
+    <header class="ls-head">
+        <div>
+            <h1>@T("Listelerim", "My Lists")</h1>
+            <p>@T("Tum kategorilerdeki listelerin tek yerde.", "All your lists in one place.")</p>
+        </div>
+        <div class="ls-stats">
+            <div><strong>@Model.Toplam</strong><span>@T("Eser", "Items")</span></div>
+            <div><strong>@Model.Biten</strong><span>@T("Bitirilen", "Finished")</span></div>
+            <div><strong>@Model.Favori</strong><span>@T("Cok Iyi + MUK", "Very Good + MUK")</span></div>
+        </div>
+    </header>
+
+    @if (Model.TumEserler.Count > 0)
+    {
+        <partial name="_ListTools" model='"#lsTumu"' />
+        @* Arama yazilinca kategoriler gizlenir, tum listelerden eslesenler gorunur *@
+        <section class="ls-all" id="lsTumu" data-only-search hidden>
+            @foreach (var s in Model.TumEserler)
+            {
+                <article class="hm-card" data-name="@s.Ad" data-added="@s.Tarih.Ticks">
+                    <a class="hm-poster" href="/Home/Detay?lang=@lang&kategori=@s.Kategori&id=@s.Id">
+                        @if (!string.IsNullOrWhiteSpace(s.PosterUrl)) { <img src="@s.PosterUrl" alt="" loading="lazy" referrerpolicy="no-referrer" /> }
+                        else { <span class="hm-noposter">@s.Ad</span> }
+                        @if (s.Izlendi) { <span class="hm-score">&#10003; @Seviye(s.Seviye)</span> }
+                    </a>
+                    <span class="hm-card-title">@s.Ad</span>
+                    <div class="hm-card-sub"><span>@Ad(s.Kategori)</span></div>
+                </article>
+            }
+        </section>
+    }
+
+    <section class="ls-grid" data-hide-on-search>
+        @foreach (var l in Model.Listeler)
+        {
+            var pct = l.Toplam == 0 ? 0 : (int)Math.Round(100.0 * l.Biten / l.Toplam);
+            <a class="ls-card" href="/Home/Index?lang=@lang&kategori=@l.Kategori">
+                <div class="ls-collage ls-n@(Math.Min(l.Kapaklar.Count, 4))">
+                    @foreach (var p in l.Kapaklar)
+                    {
+                        <img src="@p" alt="" loading="lazy" referrerpolicy="no-referrer" />
+                    }
+                    @if (l.Kapaklar.Count == 0)
+                    {
+                        <span class="ls-empty">@T("Henuz bos", "Empty")</span>
+                    }
+                </div>
+                <div class="ls-body">
+                    <strong>@Ad(l.Kategori)</strong>
+                    <span>@l.Toplam @T("eser", "items") · @l.Biten @T("bitti", "done")</span>
+                    <div class="ls-bar"><i style="width:@pct%"></i></div>
+                </div>
+            </a>
+        }
+    </section>
+
+    @if (Model.SonEklenenler.Count > 0)
+    {
+        <section class="hm-row" data-hide-on-search>
+            <header class="hm-row-head"><div><h2>@T("Son eklediklerin", "Recently added")</h2></div></header>
+            <div class="hm-strip">
+                @foreach (var s in Model.SonEklenenler)
+                {
+                    <article class="hm-card">
+                        <a class="hm-poster" href="/Home/Index?lang=@lang&kategori=@s.Kategori">
+                            @if (!string.IsNullOrWhiteSpace(s.PosterUrl)) { <img src="@s.PosterUrl" alt="" loading="lazy" referrerpolicy="no-referrer" /> }
+                            else { <span class="hm-noposter">@s.Ad</span> }
+                            @if (s.Izlendi) { <span class="hm-score">&#10003; @Seviye(s.Seviye)</span> }
+                        </a>
+                        <span class="hm-card-title">@s.Ad</span>
+                        <div class="hm-card-sub"><span>@Ad(s.Kategori)</span></div>
+                    </article>
+                }
+            </div>
+        </section>
+    }
+</div>

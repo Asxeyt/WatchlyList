@@ -1,0 +1,70 @@
+# Watchly - tek komutla yerel kurulum
+#   docker compose up -d --build        -> site: http://localhost:10000
+#   docker compose run --rm importer anilist:anime      -> katalogu doldur
+#   docker compose run --rm importer stats
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: watchly
+      POSTGRES_PASSWORD: watchly
+      POSTGRES_DB: watchly
+    ports:
+      - "5432:5432"
+    volumes:
+      - watchly-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U watchly -d watchly"]
+      interval: 5s
+      retries: 20
+
+  web:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://watchly:watchly@db:5432/watchly?sslmode=disable
+      # Istege bagli:
+      # OMDB_API_KEY: ...
+      # Grup aramalari (yerel LiveKit; sadece gelistirme anahtarlari)
+      LIVEKIT_API_KEY: devkey
+      LIVEKIT_API_SECRET: watchly-local-dev-secret-0123456789abcdef
+      LIVEKIT_URL: ws://localhost:7880
+      LIVEKIT_INTERNAL_URL: http://livekit:7880
+    ports:
+      - "10000:10000"
+
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml", "--node-ip", "127.0.0.1"]
+    environment:
+      LIVEKIT_KEYS: "devkey: watchly-local-dev-secret-0123456789abcdef"
+    ports:
+      - "7880:7880"
+      - "7881:7881/tcp"
+      - "7882:7882/udp"
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
+
+  importer:
+    build:
+      context: .
+      dockerfile: importer/Dockerfile
+    profiles: ["tools"]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: importer/.env
+        required: false
+    environment:
+      DATABASE_URL: postgres://watchly:watchly@db:5432/watchly?sslmode=disable
+    volumes:
+      - ./importer/data:/data   # Open Library dump dosyalarini buraya koyun
+
+volumes:
+  watchly-db:

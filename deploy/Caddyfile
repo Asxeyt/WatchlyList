@@ -1,0 +1,27 @@
+# Alan adi deploy/.env icindeki DOMAIN'den gelir (ornek: watchly.com.tr).
+# www. ile gelenler ana adrese yonlendirilir. HTTPS sertifikasi otomatik alinir ve yenilenir.
+{$DOMAIN} {
+	encode zstd gzip
+	# En buyuk istek: 10 MB (fotograf yukleme 8 MB)
+	request_body {
+		max_size 10MB
+	}
+	# Grup aramalari: LiveKit sinyal baglantisi (wss://alanadi/rtc)
+	@livekit path /rtc /rtc/*
+	handle @livekit {
+		reverse_proxy livekit:7880
+	}
+	handle {
+		reverse_proxy web:10000
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
+
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
+}

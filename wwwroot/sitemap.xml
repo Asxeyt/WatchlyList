@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Yalnizca giris yapmadan acilan sayfalar -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://watchlylist.tech/</loc>
+  </url>
+  <url>
+    <loc>https://watchlylist.tech/?lang=en</loc>
+  </url>
+  <url>
+    <loc>https://watchlylist.tech/Account/Register</loc>
+  </url>
+  <url>
+    <loc>https://watchlylist.tech/Account/Login</loc>
+  </url>
+  <url>
+    <loc>https://watchlylist.tech/Home/Privacy</loc>
+  </url>
+</urlset>

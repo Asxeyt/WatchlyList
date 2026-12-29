@@ -7,7 +7,7 @@ public class MedyaOgesi
     public int Id { get; set; }
 
     [Required]
-    [StringLength(120)]
+    [StringLength(300)]
     public string Ad { get; set; } = string.Empty;
 
     [Required]
@@ -30,8 +30,8 @@ public class MedyaOgesi
 
     public int? AppUserId { get; set; }
 
-    // The user-list row keeps its own display data while retaining its shared-catalog identity.
-    public int? CatalogWorkId { get; set; }
+    /// <summary>Katalogdaki esere baglanti (varsa). Ayni eserin iki kez eklenmesini engeller.</summary>
+    public long? CatalogItemId { get; set; }
 
     public bool Izlendi { get; set; } = false;
 

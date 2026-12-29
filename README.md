@@ -1,37 +1,146 @@
-# Watchly v2.0
+<div align="center">
 
-Watchly is Asxeyt's ASP.NET Core media tracker. The visible categories are Film, Dizi, Anime, Manga, Kitap and Oyun. Older Cizgi Film, Cizgi Roman and Webtoon rows are preserved in user data but are no longer shown or searchable.
+<img src="wwwroot/images/favicon-180.png" width="96" alt="WatchlyList logo" />
 
-## Catalog design
+# WatchlyList
 
-- PostgreSQL (recommended on Render) or SQLite stores a shared `CatalogWorks` table separately from user lists. Selected list entries retain a nullable `CatalogWorkId` link. `CatalogExternalIds` has a unique `(category, source, external ID)` index.
-- Movie/series IDs use TMDB and IMDb IDs when available. Anime/manga use MyAnimeList IDs from Jikan; books use normalized ISBN-13 plus Open Library/Google IDs. IDs, not title alone, are the primary merge key. Exact title and release year can merge non-book records when cross-provider IDs are missing.
-- Search suggestions are filtered by the active category. Selecting a suggestion fills the add form and, when cached, submits its catalog ID. First searches query the external providers; returned works are stored for later searches.
-- Meilisearch is the optional search index. The primary data remains in PostgreSQL/SQLite. Without Meilisearch, database search still works but is not suitable for a very large catalog.
-- This is **not** a preloaded database of every work in the world. Source coverage, API terms and quotas make that impossible to guarantee. Do not bulk-harvest Open Library or AniList.
+**One place for everything you watch, read and play.**
 
-## Sources and configuration
+Track movies, series, anime, manga, webtoons, books, games, comics and cartoons.<br>
+Rate them, share your lists and talk about them with friends.
 
-Immediately usable without credentials: Wikidata (typed film fallback), Jikan, Kitsu, Google Books, Open Library, TVmaze, Steam and iTunes. Providers can fail or rate-limit; previously cached results remain usable. Wikidata labels/descriptions are CC0 data; film results are checked against its structured item types, rather than accepting every text match.
+[![Version](https://img.shields.io/badge/version-3.0.0-e50914)](https://github.com/Asxeyt/WatchlyList/releases)
+[![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#quick-start)
 
-Optional Render environment variables:
+**[Visit the live site →](https://watchlylist.tech)**
 
-| Purpose | Variables |
-| --- | --- |
-| PostgreSQL | `DATABASE_URL` (or `NEON_DATABASE_URL`) |
-| Meilisearch | `MEILI_URL`, `MEILI_API_KEY` (server-side admin key; never expose in the browser) |
-| Movies and TV | `TMDB_READ_ACCESS_TOKEN` or `TMDB_API_KEY`, `TRAKT_CLIENT_ID`, `OMDB_API_KEY` |
-| Games | `RAWG_API_KEY`, `IGDB_CLIENT_ID` + `IGDB_CLIENT_SECRET`, `GIANTBOMB_API_KEY` |
-| Login/email | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` |
+</div>
 
-For production, deploy a separate persistent Meilisearch service, set its master key, then point the web service at it with `MEILI_URL` and `MEILI_API_KEY`. Meilisearch is not included in the web container. The app falls back to database search if the index is unavailable. It creates the catalog tables on startup for existing v1.x databases; existing user lists are not deleted. A Render web service without PostgreSQL or a persistent disk loses its SQLite catalog and user data on a rebuild/redeploy; configure persistent storage before relying on the catalog.
+---
 
-AniList's current terms prohibit use by competing anime/manga list or tracker services, so Watchly does not enable it. IMDb via AWS Data Exchange requires a subscription and ingestion contract; Goodreads/ISBNDB are not enabled without access. Obtain permission and credentials before adding them. TMDB requires attribution (shown in Settings) and may require a commercial license depending on usage.
+## Features
 
-## Local run and deployment
+### Lists and ratings
+- **Nine categories:** movies, series, anime, manga, webtoons, books, games, comics and cartoons
+- **Six-level ratings**, topped by *MUK*, reserved for the very best
+- **List search and sorting:** A–Z, newest first or oldest first
+- **Random picker** for when you can't decide what's next
 
-Requires .NET 8 SDK. Run `dotnet restore` and `dotnet run`. Without `DATABASE_URL`, the app uses local SQLite. Set secrets through environment variables, not committed files.
+### Discovery
+- **Its own searchable catalog**, stored in PostgreSQL
+- **Typo-tolerant search:** `intersteller` finds *Interstellar*, and Turkish letters are optional
+- **Live fallback:** titles missing from the catalog are looked up in public sources and saved for next time
+- **Home page** with trending titles, new games and suggestions based on your ratings
 
-For Render: push the updated Git repository to GitHub, set the optional environment variables, and use **Manual Deploy → Deploy latest commit**. Uploading a ZIP to Render or editing a local folder alone will not update the live site.
+### Friends, chat and calls
+- **Profiles** with a cover, avatar, bio, stats and top picks
+- **Real-time direct and group chat** with image sharing
+- **Voice and video calls** with 0–200% volume for each person
+- **Screen sharing** with full screen, plus tab or system audio where the browser supports it
 
-The `WatchlyRelease` Asxeyt signature check is intentionally retained. Removing or changing the author/signature invalidates startup.
+### Look and feel
+- Six color themes, background music and a ringtone with its own volume
+- Turkish and English interface
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Web app | ASP.NET Core 8 MVC, Razor, Bootstrap, vanilla JavaScript |
+| Data | PostgreSQL 16 (`pg_trgm`, `unaccent`, `btree_gin`), Entity Framework Core |
+| Real time | SignalR |
+| Calls | WebRTC, LiveKit, coturn |
+| Catalog importer | PHP 8.3 |
+| Hosting | Docker Compose, Caddy with automatic HTTPS |
+
+## Quick start
+
+You need [Docker](https://docs.docker.com/get-docker/) with Docker Compose.
+
+```bash
+git clone https://github.com/Asxeyt/WatchlyList.git
+cd WatchlyList
+docker compose up -d --build
+```
+
+Open **http://localhost:10000** and create an account. The database schema is created on first start.
+
+No API keys are needed to try it. The catalog starts empty and grows as you search.
+
+> The passwords and keys in `docker-compose.yml` are for local development only. Never use them on a public server.
+
+## Filling the catalog
+
+This repository contains **no catalog data**. The importer builds your own copy from public sources:
+
+```bash
+cp importer/.env.example importer/.env    # add your own API keys
+docker compose run --rm importer help
+docker compose run --rm importer anilist:anime
+```
+
+| Source | Content | Key |
+|---|---|---|
+| AniList | Anime, manga, webtoons | Not needed |
+| [TMDB](https://www.themoviedb.org/settings/api) | Movies, series, cartoons | Free |
+| [IGDB](https://dev.twitch.tv/console/apps) | Games | Free |
+| [Comic Vine](https://comicvine.gamespot.com/api/) | Comics | Free |
+| Open Library | Books, from its data dumps | Not needed |
+
+Imports resume where they stopped. Full imports can take hours or days and use several gigabytes of storage.
+
+## Configuration
+
+Local settings work out of the box. These environment variables are optional:
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | PostgreSQL connection URL. Without it the app uses SQLite, and the catalog is disabled |
+| `SiteUrl` | Public address used in canonical links |
+| `OMDB_API_KEY` | Extra source for live movie search |
+| `GOOGLE_BOOKS_API_KEY` | Book descriptions |
+| `CATALOG_LIVE_FALLBACK` | Set to `false` to search only the local catalog |
+| `TRANSLATION_ENABLED` | Set to `false` to turn off automatic translation |
+
+If you host your own copy, also change the domain in `wwwroot/robots.txt` and `wwwroot/sitemap.xml`.
+
+## Deployment
+
+`docker-compose.prod.yml` and the scripts in [`deploy/`](deploy) set up a complete Ubuntu server with HTTPS, a firewall, calls and nightly backups. Follow the [deployment guide](deploy/KURULUM.md) (in Turkish).
+
+Production secrets live in `deploy/.env` on the server. That file is ignored by Git.
+
+## Project structure
+
+```text
+Controllers/   Pages and JSON endpoints
+Services/      Catalog, search, chat, calls and home feed
+Hubs/          SignalR chat hub
+Data/          EF Core context and database schema (structure only)
+Models/        Database entities
+ViewModels/    Data passed to the views
+Views/         Razor pages
+wwwroot/       CSS, JavaScript, images and audio
+importer/      PHP catalog importer and its tests
+deploy/        Server setup, update and backup scripts
+```
+
+## Versions
+
+- **`main`** holds the current version, 3.0.0.
+- **[`old`](https://github.com/Asxeyt/WatchlyList/tree/old)** holds the previous version.
+- **[Releases](https://github.com/Asxeyt/WatchlyList/releases)** lists every tagged version.
+
+## Credits
+
+- Metadata comes from TMDB, AniList, MyAnimeList (Jikan), MangaDex, Kitsu, IGDB, Steam, Open Library, Google Books, TVMaze and Comic Vine.
+- *Moonlight Sonata* performed by Paul Pitman for Musopen, public domain.
+- Ringtone: [*Southwinds*](https://freesound.org/s/818842/) by Johnmode, CC0.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+---
+
+<div align="center">Made by <a href="https://github.com/Asxeyt">Asxeyt</a></div>

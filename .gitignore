@@ -20,3 +20,18 @@ tools/
 # OS
 .DS_Store
 Thumbs.db
+
+# Gizli anahtarlar
+.env
+importer/.env
+
+# Sunucu sirlari
+deploy/.env
+backups/
+
+# Never publish: databases, dumps, imports, uploads, archives
+*.dump
+*.sql.gz
+*.zip
+importer/data/
+wwwroot/user-media/

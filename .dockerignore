@@ -13,3 +13,11 @@ app.out.log
 tunnel.err.log
 tunnel.out.log
 
+importer/.env
+.env
+deploy/.env
+backups/
+WatchlyWEB-2.0.zip
+*.zip
+deploy/
+importer/data/

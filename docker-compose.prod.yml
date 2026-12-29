@@ -1,0 +1,174 @@
+# Watchly - CANLI SUNUCU (VPS) kurulumu
+#   Ilk kurulum ve komutlar: deploy/KURULUM.md
+#   Baslat / guncelle:  docker compose -f docker-compose.prod.yml --env-file deploy/.env up -d --build
+#
+# Farklar (yerel docker-compose.yml'ye gore):
+#   - Veritabani disariya kapali (sadece site ve ice aktarici ulasir), sifresi deploy/.env'de
+#   - Caddy: alan adina otomatik ucretsiz HTTPS sertifikasi (Let's Encrypt), 80/443 portlari
+#   - Kucuk sunucu icin PostgreSQL ayarlari
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: watchly
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?deploy/.env icinde POSTGRES_PASSWORD yok}
+      POSTGRES_DB: watchly
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - max_connections=60
+    volumes:
+      - watchly-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U watchly -d watchly"]
+      interval: 5s
+      retries: 30
+    shm_size: 256mb
+
+  web:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://watchly:${POSTGRES_PASSWORD}@db:5432/watchly?sslmode=disable
+      ASPNETCORE_ENVIRONMENT: Production
+      OMDB_API_KEY: ${OMDB_API_KEY:-}
+      GOOGLE_BOOKS_API_KEY: ${GOOGLE_BOOKS_API_KEY:-}
+      # Sesli/goruntulu sohbet icin TURN (NAT arkasindaki kullanicilar da baglanabilsin)
+      TURN_SECRET: ${TURN_SECRET:-}
+      TURN_HOST: ${DOMAIN}
+      # Grup aramalari (LiveKit SFU)
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      LIVEKIT_URL: wss://${DOMAIN}
+      LIVEKIT_INTERNAL_URL: http://livekit:7880
+    expose:
+      - "10000"
+    # Saldiri yuzeyini kucult: yetki yukseltme yok, Linux yetkileri kapali, sistem salt-okunur
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m
+    pids_limit: 512
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - web
+      - livekit
+    environment:
+      DOMAIN: ${DOMAIN:?deploy/.env icinde DOMAIN yok}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # TURN sunucusu: sesli/goruntulu aramalarda dogrudan baglanamayanlar icin aktarici.
+  # Sadece gecici (HMAC) sifrelerle calisir; ic agdaki adreslere aktarim yasak.
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - -n
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:?deploy/.env icinde TURN_SECRET yok}
+      - --realm=${DOMAIN}
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --no-rfc5780
+      - --no-stun-backward-compatibility
+      - --response-origin-only-with-rfc5780
+      - --stale-nonce=600
+      - --user-quota=12
+      - --total-quota=400
+      - --max-bps=3000000
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.0.0.0-192.0.0.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=198.18.0.0-198.19.255.255
+      - --denied-peer-ip=224.0.0.0-255.255.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --log-file=stdout
+      - --simple-log
+
+  # LiveKit SFU: grup aramalarinda herkes sesini/goruntusunu bir kez gonderir, sunucu dagitir.
+  # Sinyal (7880) sadece Caddy uzerinden (wss://alanadi/rtc); medya UDP 7882, yedek TCP 7881.
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml", "--node-ip", "${PUBLIC_IP:?deploy/.env icinde PUBLIC_IP yok}"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?deploy/.env icinde LIVEKIT_API_KEY yok}: ${LIVEKIT_API_SECRET:?deploy/.env icinde LIVEKIT_API_SECRET yok}"
+    expose:
+      - "7880"
+    ports:
+      - "7881:7881/tcp"
+      - "7882:7882/udp"
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    pids_limit: 256
+
+  importer:
+    build:
+      context: .
+      dockerfile: importer/Dockerfile
+    profiles: ["tools"]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: deploy/.env
+        required: true
+    environment:
+      DATABASE_URL: postgres://watchly:${POSTGRES_PASSWORD}@db:5432/watchly?sslmode=disable
+    volumes:
+      - ./importer/data:/data
+
+volumes:
+  watchly-db:
+  caddy-data:
+  caddy-config:

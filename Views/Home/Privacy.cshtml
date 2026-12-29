@@ -1,5 +1,26 @@
 @{
-    ViewData["Title"] = "Privacy";
+    var lang = (ViewData["Lang"] as string ?? "tr") == "en" ? "en" : "tr";
+    ViewData["Title"] = lang == "en" ? "Privacy & Sources" : "Gizlilik ve Kaynaklar";
+    ViewData["Description"] = lang == "en"
+        ? "How Watchlylist handles your data and which sources the movie, series, anime, game and book information comes from."
+        : "Watchlylist verilerini nasıl saklar; film, dizi, anime, oyun ve kitap bilgileri hangi kaynaklardan gelir.";
+    ViewData["CanonicalPath"] = "/Home/Privacy";
 }
 <h1>@ViewData["Title"]</h1>
-<p>This page is not used in this first version.</p>
+@if (lang == "en")
+{
+    <p>Watchly stores your account, your lists and your ratings. Nothing is sold or shared.</p>
+    <h2 class="h5 mt-4">Data sources</h2>
+}
+else
+{
+    <p>Watchly hesabini, listelerini ve puanlarini saklar. Hicbir veri satilmaz veya paylasilmaz.</p>
+    <h2 class="h5 mt-4">Veri kaynaklari</h2>
+}
+<ul>
+    <li>This product uses the TMDB API but is not endorsed or certified by TMDB. (themoviedb.org)</li>
+    <li>Anime / manga: AniList, MyAnimeList (Jikan), MangaDex, Kitsu</li>
+    <li>Games: IGDB, Steam</li>
+    <li>Books: Open Library, Google Books</li>
+    <li>TV: TVMaze</li>
+</ul>

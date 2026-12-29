@@ -2,6 +2,10 @@
 @{
     var isEn = Model.Lang == "en";
     ViewData["Title"] = isEn ? "Sign Up" : "Kaydol";
+    ViewData["Description"] = isEn
+        ? "Create a free Watchlylist account and start listing the movies, series, anime, games and books you love."
+        : "Ücretsiz Watchlylist hesabı aç; film, dizi, anime, oyun ve kitap listeni oluşturmaya başla.";
+    ViewData["CanonicalPath"] = "/Account/Register";
     string T(string tr, string en) => isEn ? en : tr;
 }
 

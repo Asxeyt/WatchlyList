@@ -1,15 +1,31 @@
 using System.IO;
+using System.Threading.RateLimiting;
 using KategoriSecici.Data;
-using KategoriSecici.Models;
+using KategoriSecici.Hubs;
+using KategoriSecici.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
-WatchlyRelease.EnsureSignatureIntegrity();
 
+// Sunucu surumunu ele verme, istek boyutlarini sinirla (fotograf yukleme haric 2 MB yeter)
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.AddServerHeader = false;
+    options.Limits.MaxRequestBodySize = 10 * 1024 * 1024;
+    options.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
+});
+
+// ---------------------------------------------------------------------
+// Veritabani baglantisi
+//   DATABASE_URL / NEON_DATABASE_URL varsa -> PostgreSQL (katalog + arama motoru aktif)
+//   yoksa -> yerel SQLite dosyasi (sadece deneme; katalog kapali, canli arama kullanilir)
+// ---------------------------------------------------------------------
 var renderPort = Environment.GetEnvironmentVariable("PORT");
 if (!string.IsNullOrWhiteSpace(renderPort))
 {
@@ -67,15 +83,13 @@ else
     connectionString = $"Data Source={Path.Combine(builder.Environment.ContentRootPath, "kategorisecici.db")}";
 }
 
-var keyStorePath = Path.Combine(builder.Environment.ContentRootPath, ".keys");
-if (!string.IsNullOrWhiteSpace(renderDiskPath))
-{
-    keyStorePath = Path.Combine(renderDiskPath, "keys");
-}
-Directory.CreateDirectory(keyStorePath);
-
+// ---------------------------------------------------------------------
+// Servisler
+// ---------------------------------------------------------------------
 builder.Services.AddControllersWithViews();
+builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("translate", c => c.Timeout = TimeSpan.FromSeconds(5));
 builder.Services.AddDbContext<AppDbContext>(options =>
 {
     if (usePostgres)
@@ -87,9 +101,98 @@ builder.Services.AddDbContext<AppDbContext>(options =>
         options.UseSqlite(connectionString);
     }
 });
-builder.Services.AddScoped<CatalogStore>();
-builder.Services.AddScoped<CatalogSources>();
 builder.Services.AddScoped<PasswordHasher<KategoriSecici.Models.AppUser>>();
+builder.Services.AddScoped<TranslationService>();
+builder.Services.AddScoped<LiveCatalogService>();
+builder.Services.AddScoped<CatalogService>();
+builder.Services.AddScoped<HomeFeedService>();
+
+// Sohbet: gercek zamanli mesajlar + sesli/goruntulu arama sinyalleri
+builder.Services.AddSingleton<PresenceTracker>();
+builder.Services.AddSingleton<CallManager>();
+builder.Services.AddSingleton<ChatRateLimiter>();
+builder.Services.AddSingleton<TurnCredentials>();
+builder.Services.AddSingleton<LiveKitService>();
+builder.Services.AddScoped<NavAvatarService>();
+builder.Services.AddSingleton<FuzzyTitleIndex>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FuzzyTitleIndex>());
+builder.Services.AddHttpClient("livekit", c => c.Timeout = TimeSpan.FromSeconds(3));
+builder.Services.AddScoped<ChatService>();
+builder.Services.AddSignalR(options =>
+{
+    options.MaximumReceiveMessageSize = 96 * 1024;   // en buyuk WebRTC sinyali ~64 KB
+    options.ClientTimeoutInterval = TimeSpan.FromSeconds(40);
+    options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+    options.MaximumParallelInvocationsPerClient = 2;
+    options.EnableDetailedErrors = false;
+});
+
+// CSRF korumasi: form ve fetch isteklerinde jeton zorunlu; cerez sadece HTTPS'te, baska siteden gonderilmez
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "RequestVerificationToken";
+    options.Cookie.SameSite = SameSiteMode.Strict;
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+});
+
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+});
+
+// Render/Neon gibi bir proxy arkasinda calisirken gercek IP ve https bilgisini al.
+// (Eski surumde Google girisinde redirect_uri "http://" olarak gidiyordu.)
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+// Kaba kuvvet / spam korumasi
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (ctx, ct) =>
+    {
+        var res = ctx.HttpContext.Response;
+        res.Headers.RetryAfter = "60";
+        var wantsJson = ctx.HttpContext.Request.Headers.Accept.ToString().Contains("json") ||
+                        ctx.HttpContext.Request.Headers.ContainsKey("RequestVerificationToken");
+        if (wantsJson)
+        {
+            await res.WriteAsJsonAsync(new { error = "Cok fazla istek. Biraz bekleyip tekrar dene.", message = "Cok fazla istek. Biraz bekleyip tekrar dene." }, ct);
+        }
+        else
+        {
+            res.ContentType = "text/html; charset=utf-8";
+            await res.WriteAsync("<!doctype html><meta charset=utf-8><title>Watchly</title><body style=\"font-family:sans-serif;background:#0b0f19;color:#fff;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h1>Biraz yavas &#128578;</h1><p>Cok fazla deneme yapildi. 1 dakika sonra tekrar dene.</p><a style=\"color:#f87171\" href=\"javascript:history.back()\">Geri don</a></div>", ct);
+        }
+    };
+
+    static string ClientKey(HttpContext ctx) =>
+        ctx.User.Identity?.IsAuthenticated == true
+            ? "u:" + (ctx.User.Identity.Name ?? string.Empty)
+            : "ip:" + (ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+
+    // Giris / kayit: dakikada 10 deneme
+    options.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        "ip:" + (ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown"),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+
+    // Mesaj gonderme / arkadas ekleme: dakikada 40 (spam korumasi)
+    options.AddPolicy("social", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ClientKey(ctx),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 40, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+
+    // Arama kutusu: dakikada 120 istek (yazarken her harf bir istek)
+    options.AddPolicy("search", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ClientKey(ctx),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
 
 builder.Services.AddAuthentication(options =>
     {
@@ -103,47 +206,109 @@ builder.Services.AddAuthentication(options =>
         options.AccessDeniedPath = "/Account/Login";
         options.ExpireTimeSpan = TimeSpan.FromDays(30);
         options.SlidingExpiration = true;
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+
+        // API/fetch istekleri yonlendirme yerine duz 401/403 alsin
+        static bool IsApi(HttpRequest r) =>
+            r.Path.StartsWithSegments("/Sohbet/Api") || r.Path.StartsWithSegments("/hubs") ||
+            r.Headers.Accept.ToString().Contains("application/json") ||
+            r.Headers.ContainsKey("RequestVerificationToken");
+        options.Events.OnRedirectToLogin = ctx =>
+        {
+            if (IsApi(ctx.Request)) { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; }
+            else { ctx.Response.Redirect(ctx.RedirectUri); }
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = ctx =>
+        {
+            if (IsApi(ctx.Request)) { ctx.Response.StatusCode = StatusCodes.Status403Forbidden; }
+            else { ctx.Response.Redirect(ctx.RedirectUri); }
+            return Task.CompletedTask;
+        };
     });
 
-var googleClientId = builder.Configuration["Authentication:Google:ClientId"] ?? Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
-var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"] ?? Environment.GetEnvironmentVariable("GOOGLE_CLIENT_SECRET");
-if (!string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret))
-{
-    builder.Services.AddAuthentication()
-        .AddGoogle(options =>
-        {
-            options.ClientId = googleClientId;
-            options.ClientSecret = googleClientSecret;
-            options.SignInScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-        });
-}
-
+// Giris sadece kullanici adi + sifre ile (Google girisi kaldirildi).
 builder.Services.AddAuthorization();
 
-builder.Services.AddDataProtection()
-    .PersistKeysToFileSystem(new DirectoryInfo(keyStorePath))
-    .SetApplicationName("KategoriSecici");
+// Oturum anahtarlari: PostgreSQL varsa veritabaninda (sunucu yeniden baslasa da kullanicilar cikis yapmaz),
+// yoksa eskisi gibi diskte.
+var dataProtection = builder.Services.AddDataProtection().SetApplicationName("KategoriSecici");
+if (usePostgres)
+{
+    builder.Services.AddOptions<KeyManagementOptions>()
+        .Configure<IServiceScopeFactory>((options, scopeFactory) => options.XmlRepository = new DbXmlRepository(scopeFactory));
+}
+else
+{
+    var keyStorePath = Path.Combine(builder.Environment.ContentRootPath, ".keys");
+    if (!string.IsNullOrWhiteSpace(renderDiskPath))
+    {
+        keyStorePath = Path.Combine(renderDiskPath, "keys");
+    }
+    Directory.CreateDirectory(keyStorePath);
+    dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keyStorePath));
+}
 
 var app = builder.Build();
 
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.EnsureCreated();
-
-    if (db.Database.IsSqlite())
-    {
-        ApplySqliteLegacyFixes(db);
-    }
-    else if (db.Database.IsNpgsql())
-    {
-        ApplyPostgresLegacyFixes(db);
-    }
-
-    EnsureCatalogTables(db);
-
-    SeedData.Initialize(db);
+    var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseInitializer");
+    DatabaseInitializer.Initialize(db, logger);
 }
+
+app.UseForwardedHeaders();
+
+// Guvenlik basliklari (tiklama tuzagi, icerik turu tahmini, izinler...)
+app.Use(async (ctx, next) =>
+{
+    var h = ctx.Response.Headers;
+    h["X-Content-Type-Options"] = "nosniff";
+    h["X-Frame-Options"] = "SAMEORIGIN";   // sadece kendi sayfamiz cerceveye alabilir (arama surerken gezinme)
+    h["Referrer-Policy"] = "strict-origin-when-cross-origin";
+    h["Cross-Origin-Opener-Policy"] = "same-origin";
+    // Kamera/mikrofon/ekran paylasimi sadece bu site icin (sohbet aramalari)
+    h["Permissions-Policy"] = "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()";
+    if (!h.ContainsKey("Content-Security-Policy"))
+    {
+        // Yerel gelistirmede LiveKit ws://localhost:7880 uzerinden calisir
+        var devConnect = app.Environment.IsDevelopment() || ctx.Request.Host.Host is "localhost" or "127.0.0.1" ? " ws://localhost:7880" : "";
+        h["Content-Security-Policy"] =
+            "default-src 'self'; " +
+            "script-src 'self' 'unsafe-inline'; " +
+            "style-src 'self' 'unsafe-inline'; " +
+            "img-src 'self' data: blob: https:; " +
+            "media-src 'self' blob: https:; " +
+            "font-src 'self' data:; " +
+            "connect-src 'self' wss: https:" + devConnect + "; " +
+            "worker-src 'self' blob:; " +
+            "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://www.dailymotion.com https://geo.dailymotion.com https://player.vimeo.com; " +
+            "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+    }
+
+    await next();
+});
+
+// Sohbet baglantisi (WebSocket) baska bir siteden acilamasin (Cross-Site WebSocket Hijacking)
+app.Use(async (ctx, next) =>
+{
+    if (ctx.Request.Path.StartsWithSegments("/hubs"))
+    {
+        var origin = ctx.Request.Headers.Origin.ToString();
+        if (!string.IsNullOrEmpty(origin) &&
+            (!Uri.TryCreate(origin, UriKind.Absolute, out var o) ||
+             !string.Equals(o.Authority, ctx.Request.Host.Value, StringComparison.OrdinalIgnoreCase)))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+    }
+
+    await next();
+});
 
 if (!app.Environment.IsDevelopment())
 {
@@ -155,393 +320,33 @@ if (app.Environment.IsDevelopment())
 {
     app.UseHttpsRedirection();
 }
-app.UseStaticFiles();
+
+app.UseResponseCompression();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        // asp-append-version kullanilan dosyalar ve kutuphaneler uzun sure onbellekte kalabilir
+        if (ctx.Context.Request.Query.ContainsKey("v") || ctx.Context.Request.Path.StartsWithSegments("/lib"))
+        {
+            ctx.Context.Response.Headers.CacheControl = "public,max-age=2592000";
+        }
+    }
+});
 
 app.UseRouting();
 
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapHub<ChatHub>("/hubs/sohbet");
+
 app.MapControllerRoute(
     name: "default",
-    pattern: "{controller=Home}/{action=Index}/{id?}");
+    pattern: "{controller=Home}/{action=Anasayfa}/{id?}");
 
 app.Run();
-
-static void EnsureCatalogTables(AppDbContext db)
-{
-    // EnsureCreated does not add new tables to an existing v1.x database.
-    if (db.Database.IsNpgsql())
-    {
-        db.Database.ExecuteSqlRaw("""
-            CREATE TABLE IF NOT EXISTS "CatalogWorks" (
-                "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                "Kategori" integer NOT NULL,
-                "Ad" character varying(200) NOT NULL,
-                "NormalizedTitle" character varying(200) NOT NULL,
-                "ReleaseYear" integer NULL,
-                "AltName" character varying(200) NOT NULL,
-                "PosterUrl" character varying(600) NOT NULL,
-                "Tur" character varying(240) NOT NULL,
-                "Konu" character varying(3000) NOT NULL,
-                "Puan" character varying(80) NOT NULL,
-                "Fiyat" character varying(80) NOT NULL,
-                "YayinTarihi" character varying(80) NOT NULL,
-                "Yapimci" character varying(240) NOT NULL,
-                "UpdatedAt" timestamp with time zone NOT NULL
-            );
-            """);
-        db.Database.ExecuteSqlRaw("""
-            CREATE TABLE IF NOT EXISTS "CatalogExternalIds" (
-                "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                "CatalogWorkId" integer NOT NULL REFERENCES "CatalogWorks"("Id") ON DELETE CASCADE,
-                "Kategori" integer NOT NULL,
-                "Source" character varying(40) NOT NULL,
-                "ExternalId" character varying(100) NOT NULL
-            );
-            """);
-        db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS \"IX_CatalogWorks_Kategori_NormalizedTitle_ReleaseYear\" ON \"CatalogWorks\" (\"Kategori\", \"NormalizedTitle\", \"ReleaseYear\");");
-        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS \"IX_CatalogExternalIds_Kategori_Source_ExternalId\" ON \"CatalogExternalIds\" (\"Kategori\", \"Source\", \"ExternalId\");");
-    }
-    else if (db.Database.IsSqlite())
-    {
-        db.Database.ExecuteSqlRaw("""
-            CREATE TABLE IF NOT EXISTS CatalogWorks (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                Kategori INTEGER NOT NULL,
-                Ad TEXT NOT NULL,
-                NormalizedTitle TEXT NOT NULL,
-                ReleaseYear INTEGER NULL,
-                AltName TEXT NOT NULL,
-                PosterUrl TEXT NOT NULL,
-                Tur TEXT NOT NULL,
-                Konu TEXT NOT NULL,
-                Puan TEXT NOT NULL,
-                Fiyat TEXT NOT NULL,
-                YayinTarihi TEXT NOT NULL,
-                Yapimci TEXT NOT NULL,
-                UpdatedAt TEXT NOT NULL
-            );
-            """);
-        db.Database.ExecuteSqlRaw("""
-            CREATE TABLE IF NOT EXISTS CatalogExternalIds (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                CatalogWorkId INTEGER NOT NULL REFERENCES CatalogWorks(Id) ON DELETE CASCADE,
-                Kategori INTEGER NOT NULL,
-                Source TEXT NOT NULL,
-                ExternalId TEXT NOT NULL
-            );
-            """);
-        db.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS IX_CatalogWorks_Kategori_NormalizedTitle_ReleaseYear ON CatalogWorks (Kategori, NormalizedTitle, ReleaseYear);");
-        db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_CatalogExternalIds_Kategori_Source_ExternalId ON CatalogExternalIds (Kategori, Source, ExternalId);");
-    }
-}
-
-static void ApplySqliteLegacyFixes(AppDbContext db)
-{
-    var dbConnection = db.Database.GetDbConnection();
-    dbConnection.Open();
-
-    using var cmd = dbConnection.CreateCommand();
-    cmd.CommandText = "PRAGMA table_info('MedyaOgeleri');";
-    var hasIzlendi = false;
-    var hasAppUserId = false;
-    var hasCatalogWorkId = false;
-    var hasPosterUrl = false;
-    var hasTur = false;
-    var hasKonu = false;
-    var hasPuan = false;
-    var hasFiyat = false;
-    var hasDegerlendirmeSeviyesi = false;
-    using (var reader = cmd.ExecuteReader())
-    {
-        while (reader.Read())
-        {
-            if (string.Equals(reader["name"]?.ToString(), "Izlendi", StringComparison.OrdinalIgnoreCase))
-            {
-                hasIzlendi = true;
-            }
-
-            if (string.Equals(reader["name"]?.ToString(), "AppUserId", StringComparison.OrdinalIgnoreCase))
-            {
-                hasAppUserId = true;
-            }
-            if (string.Equals(reader["name"]?.ToString(), "CatalogWorkId", StringComparison.OrdinalIgnoreCase))
-            {
-                hasCatalogWorkId = true;
-            }
-            if (string.Equals(reader["name"]?.ToString(), "PosterUrl", StringComparison.OrdinalIgnoreCase))
-            {
-                hasPosterUrl = true;
-            }
-            if (string.Equals(reader["name"]?.ToString(), "Tur", StringComparison.OrdinalIgnoreCase))
-            {
-                hasTur = true;
-            }
-            if (string.Equals(reader["name"]?.ToString(), "Konu", StringComparison.OrdinalIgnoreCase))
-            {
-                hasKonu = true;
-            }
-            if (string.Equals(reader["name"]?.ToString(), "Puan", StringComparison.OrdinalIgnoreCase))
-            {
-                hasPuan = true;
-            }
-            if (string.Equals(reader["name"]?.ToString(), "Fiyat", StringComparison.OrdinalIgnoreCase))
-            {
-                hasFiyat = true;
-            }
-            if (string.Equals(reader["name"]?.ToString(), "DegerlendirmeSeviyesi", StringComparison.OrdinalIgnoreCase))
-            {
-                hasDegerlendirmeSeviyesi = true;
-            }
-        }
-    }
-
-    if (!hasIzlendi)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN Izlendi INTEGER NOT NULL DEFAULT 0;");
-    }
-
-    if (!hasAppUserId)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN AppUserId INTEGER NULL;");
-    }
-    if (!hasCatalogWorkId)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN CatalogWorkId INTEGER NULL;");
-    }
-    if (!hasPosterUrl)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN PosterUrl TEXT NULL;");
-    }
-    if (!hasTur)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN Tur TEXT NULL;");
-    }
-    if (!hasKonu)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN Konu TEXT NULL;");
-    }
-    if (!hasPuan)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN Puan TEXT NULL;");
-    }
-    if (!hasFiyat)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN Fiyat TEXT NULL;");
-    }
-    if (!hasDegerlendirmeSeviyesi)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE MedyaOgeleri ADD COLUMN DegerlendirmeSeviyesi INTEGER NULL;");
-    }
-
-    db.Database.ExecuteSqlRaw("""
-        CREATE TABLE IF NOT EXISTS AppUsers (
-            Id INTEGER PRIMARY KEY AUTOINCREMENT,
-            UserName TEXT NOT NULL DEFAULT '',
-            Email TEXT NOT NULL,
-            DisplayName TEXT NULL,
-            PasswordHash TEXT NULL,
-            EmailVerified INTEGER NOT NULL DEFAULT 0,
-            EmailVerificationToken TEXT NULL,
-            EmailVerificationExpiresAt TEXT NULL,
-            AuthProvider TEXT NOT NULL DEFAULT 'local',
-            GoogleSubject TEXT NULL,
-            CoverImagePath TEXT NULL,
-            AvatarImagePath TEXT NULL,
-            AvatarZoom REAL NOT NULL DEFAULT 1.0,
-            AvatarPosX INTEGER NOT NULL DEFAULT 50,
-            AvatarPosY INTEGER NOT NULL DEFAULT 50,
-            CreatedAt TEXT NOT NULL
-        );
-        """);
-
-    db.Database.ExecuteSqlRaw("""
-        CREATE TABLE IF NOT EXISTS AppUserMedias (
-            AppUserId INTEGER PRIMARY KEY,
-            AvatarBytes BLOB NULL,
-            AvatarContentType TEXT NULL,
-            CoverBytes BLOB NULL,
-            CoverContentType TEXT NULL,
-            UpdatedAt TEXT NOT NULL,
-            FOREIGN KEY (AppUserId) REFERENCES AppUsers(Id) ON DELETE CASCADE
-        );
-        """);
-
-    db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_AppUsers_Email ON AppUsers (Email);");
-    db.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_AppUsers_UserName ON AppUsers (UserName);");
-
-    using var userCmd = dbConnection.CreateCommand();
-    userCmd.CommandText = "PRAGMA table_info('AppUsers');";
-    var hasUserName = false;
-    var hasEmailVerified = false;
-    var hasEmailVerificationToken = false;
-    var hasEmailVerificationExpiresAt = false;
-    var hasCoverImagePath = false;
-    var hasAvatarImagePath = false;
-    var hasAvatarZoom = false;
-    var hasAvatarPosX = false;
-    var hasAvatarPosY = false;
-    using (var userReader = userCmd.ExecuteReader())
-    {
-        while (userReader.Read())
-        {
-            var col = userReader["name"]?.ToString();
-            if (string.Equals(col, "UserName", StringComparison.OrdinalIgnoreCase))
-            {
-                hasUserName = true;
-            }
-            if (string.Equals(col, "EmailVerified", StringComparison.OrdinalIgnoreCase))
-            {
-                hasEmailVerified = true;
-            }
-            if (string.Equals(col, "EmailVerificationToken", StringComparison.OrdinalIgnoreCase))
-            {
-                hasEmailVerificationToken = true;
-            }
-            if (string.Equals(col, "EmailVerificationExpiresAt", StringComparison.OrdinalIgnoreCase))
-            {
-                hasEmailVerificationExpiresAt = true;
-            }
-            if (string.Equals(col, "CoverImagePath", StringComparison.OrdinalIgnoreCase))
-            {
-                hasCoverImagePath = true;
-            }
-            if (string.Equals(col, "AvatarImagePath", StringComparison.OrdinalIgnoreCase))
-            {
-                hasAvatarImagePath = true;
-            }
-            if (string.Equals(col, "AvatarZoom", StringComparison.OrdinalIgnoreCase))
-            {
-                hasAvatarZoom = true;
-            }
-            if (string.Equals(col, "AvatarPosX", StringComparison.OrdinalIgnoreCase))
-            {
-                hasAvatarPosX = true;
-            }
-            if (string.Equals(col, "AvatarPosY", StringComparison.OrdinalIgnoreCase))
-            {
-                hasAvatarPosY = true;
-            }
-        }
-    }
-
-    if (!hasUserName)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN UserName TEXT NULL;");
-    }
-    if (!hasEmailVerified)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN EmailVerified INTEGER NOT NULL DEFAULT 0;");
-    }
-    if (!hasEmailVerificationToken)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN EmailVerificationToken TEXT NULL;");
-    }
-    if (!hasEmailVerificationExpiresAt)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN EmailVerificationExpiresAt TEXT NULL;");
-    }
-    if (!hasCoverImagePath)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN CoverImagePath TEXT NULL;");
-    }
-    if (!hasAvatarImagePath)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN AvatarImagePath TEXT NULL;");
-    }
-    if (!hasAvatarZoom)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN AvatarZoom REAL NOT NULL DEFAULT 1.0;");
-    }
-    if (!hasAvatarPosX)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN AvatarPosX INTEGER NOT NULL DEFAULT 50;");
-    }
-    if (!hasAvatarPosY)
-    {
-        db.Database.ExecuteSqlRaw("ALTER TABLE AppUsers ADD COLUMN AvatarPosY INTEGER NOT NULL DEFAULT 50;");
-    }
-
-    var users = db.AppUsers.OrderBy(x => x.Id).ToList();
-    var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    foreach (var u in users)
-    {
-        var baseName = string.IsNullOrWhiteSpace(u.UserName)
-            ? (string.IsNullOrWhiteSpace(u.DisplayName) ? u.Email.Split('@')[0] : u.DisplayName)
-            : u.UserName;
-
-        var normalized = new string(baseName.Where(ch => char.IsLetterOrDigit(ch) || ch == '_' || ch == '.').ToArray());
-        if (string.IsNullOrWhiteSpace(normalized))
-        {
-            normalized = "kullanici";
-        }
-
-        if (normalized.Length > 40)
-        {
-            normalized = normalized[..40];
-        }
-
-        var unique = normalized;
-        var i = 1;
-        while (used.Contains(unique))
-        {
-            unique = normalized;
-            var suffix = i.ToString();
-            if (unique.Length + suffix.Length > 40)
-            {
-                unique = unique[..(40 - suffix.Length)];
-            }
-            unique += suffix;
-            i++;
-        }
-
-        used.Add(unique);
-        u.UserName = unique;
-        if (string.IsNullOrWhiteSpace(u.DisplayName))
-        {
-            u.DisplayName = unique;
-        }
-        if (u.AuthProvider == "google")
-        {
-            u.EmailVerified = true;
-        }
-    }
-
-    db.SaveChanges();
-}
-
-static void ApplyPostgresLegacyFixes(AppDbContext db)
-{
-    db.Database.ExecuteSqlRaw("""
-        ALTER TABLE "MedyaOgeleri"
-        ADD COLUMN IF NOT EXISTS "PosterUrl" text NULL,
-        ADD COLUMN IF NOT EXISTS "Tur" character varying(240) NULL,
-        ADD COLUMN IF NOT EXISTS "Konu" character varying(3000) NULL,
-        ADD COLUMN IF NOT EXISTS "Puan" character varying(80) NULL,
-        ADD COLUMN IF NOT EXISTS "Fiyat" character varying(80) NULL,
-        ADD COLUMN IF NOT EXISTS "CatalogWorkId" integer NULL,
-        ADD COLUMN IF NOT EXISTS "DegerlendirmeSeviyesi" integer NULL;
-        """);
-
-    db.Database.ExecuteSqlRaw("""
-        ALTER TABLE "AppUsers"
-        ADD COLUMN IF NOT EXISTS "AvatarZoom" double precision NOT NULL DEFAULT 1.0,
-        ADD COLUMN IF NOT EXISTS "AvatarPosX" integer NOT NULL DEFAULT 50,
-        ADD COLUMN IF NOT EXISTS "AvatarPosY" integer NOT NULL DEFAULT 50;
-        """);
-
-    db.Database.ExecuteSqlRaw("""
-        CREATE TABLE IF NOT EXISTS "AppUserMedias" (
-            "AppUserId" integer PRIMARY KEY,
-            "AvatarBytes" bytea NULL,
-            "AvatarContentType" character varying(120) NULL,
-            "CoverBytes" bytea NULL,
-            "CoverContentType" character varying(120) NULL,
-            "UpdatedAt" timestamp with time zone NOT NULL
-        );
-        """);
-}
 
 static string NormalizePostgresConnectionString(string raw)
 {

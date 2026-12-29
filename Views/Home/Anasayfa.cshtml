@@ -1,61 +1,341 @@
 @using KategoriSecici.Models
+@using KategoriSecici.Services
+@using Microsoft.AspNetCore.Antiforgery
+@model KategoriSecici.ViewModels.HomePageViewModel
+@inject IAntiforgery Antiforgery
 @{
-    var lang = (ViewData["Lang"] as string ?? "tr").ToLowerInvariant();
-    if (lang != "en")
-    {
-        lang = "tr";
-    }
-
-    ViewData["Title"] = lang == "en" ? "Home" : "Anasayfa";
+    var lang = Model.Lang;
     string T(string tr, string en) => lang == "en" ? en : tr;
-
-    var rows = new[]
-    {
-        MedyaKategori.Anime,
-        MedyaKategori.Manga,
-        MedyaKategori.Kitap,
-        MedyaKategori.Film,
-        MedyaKategori.Dizi,
-        MedyaKategori.Oyun,
-        MedyaKategori.CizgiFilm,
-        MedyaKategori.CizgiRoman,
-        MedyaKategori.Webtoon
-    };
+    ViewData["Title"] = T("Anasayfa", "Home");
+    ViewData["FullTitle"] = T("Watchlylist | Film, dizi, anime, oyun ve kitap listen", "Watchlylist | Your movie, series, anime, game and book list");
+    ViewData["Description"] = T(
+        "Watchlylist ile izlediğin film, dizi ve animeleri, oynadığın oyunları, okuduğun kitap ve mangaları tek yerde listele, puanla ve arkadaşlarınla paylaş. Ücretsiz.",
+        "Watchlylist lets you list and rate the movies, series and anime you watch, the games you play and the books and manga you read, and share them with friends. Free.");
+    ViewData["CanonicalPath"] = "/";
+    var token = Model.IsAuthenticated ? Antiforgery.GetAndStoreTokens(Context).RequestToken : null;
 
     string KategoriAdi(MedyaKategori k) => k switch
     {
-        MedyaKategori.Kitap => T("KITAP", "BOOK"),
-        MedyaKategori.Film => T("FILM", "MOVIE"),
-        MedyaKategori.Dizi => T("DIZI", "SERIES"),
-        MedyaKategori.Oyun => T("OYUN", "GAME"),
-        MedyaKategori.CizgiFilm => T("CIZGI FILM", "CARTOON"),
-        MedyaKategori.CizgiRoman => T("CIZGI ROMAN", "COMIC"),
-        MedyaKategori.Webtoon => "WEBTOON",
-        _ => k.ToString().ToUpperInvariant()
+        MedyaKategori.Anime => "Anime",
+        MedyaKategori.Manga => "Manga",
+        MedyaKategori.Kitap => T("Kitap", "Books"),
+        MedyaKategori.Film => T("Film", "Movies"),
+        MedyaKategori.Dizi => T("Dizi", "Series"),
+        MedyaKategori.Oyun => T("Oyun", "Games"),
+        MedyaKategori.CizgiFilm => T("Cizgi Film", "Cartoons"),
+        MedyaKategori.CizgiRoman => T("Cizgi Roman", "Comics"),
+        MedyaKategori.Webtoon => "Webtoon",
+        _ => k.ToString()
+    };
+
+    string DetailUrl(HomeCard c) =>
+        $"/Home/Detay?lang={lang}&kategori={c.Kategori}&catalogId={c.Id}&ad={Uri.EscapeDataString(c.Title)}";
+
+    var popularOrder = new[]
+    {
+        MedyaKategori.Film, MedyaKategori.Dizi, MedyaKategori.Oyun, MedyaKategori.Anime, MedyaKategori.Manga,
+        MedyaKategori.Kitap, MedyaKategori.CizgiFilm, MedyaKategori.Webtoon, MedyaKategori.CizgiRoman
     };
 }
+<link rel="stylesheet" href="~/css/home.css" asp-append-version="true" />
 
-<div class="home-shell">
-    <section class="home-main">
-        <div class="home-top-gap"></div>
 
-        @foreach (var kategori in rows)
-        {
-            <div class="home-row">
-                <a class="home-category-label" asp-controller="Home" asp-action="Index" asp-route-lang="@lang" asp-route-kategori="@kategori">
-                    @KategoriAdi(kategori):
-                </a>
-
-                <div class="home-popular-box">
-                    <h2>@T("HAFTANIN POPULERLERI", "WEEKLY MOST POPULAR")</h2>
-                    <div class="home-popular-placeholder"></div>
-                </div>
+@{
+    void Card(HomeCard c, bool showCategory)
+    {
+        var inList = Model.InListIds.Contains(c.Id);
+        <article class="hm-card">
+            <a class="hm-poster" href="@DetailUrl(c)" title="@c.Title">
+                @if (!string.IsNullOrWhiteSpace(c.PosterUrl))
+                {
+                    <img src="@c.PosterUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
+                }
+                else
+                {
+                    <span class="hm-noposter">@c.Title</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(c.Score) && c.Score != "0.0")
+                {
+                    <span class="hm-score">&#9733; @c.Score</span>
+                }
+            </a>
+            @if (Model.IsAuthenticated)
+            {
+                <button type="button" class="hm-add @(inList ? "done" : "")" data-add="@c.Id" title="@(inList ? T("Listende", "In your list") : T("Listeme ekle", "Add to my list"))" aria-label="@T("Listeme ekle", "Add to my list")">@(inList ? "✓" : "+")</button>
+            }
+            <a class="hm-card-title" href="@DetailUrl(c)">@c.Title</a>
+            <div class="hm-card-sub">
+                @if (showCategory) { <span>@KategoriAdi(c.Kategori)</span> }
+                @if (!string.IsNullOrWhiteSpace(c.Year)) { <span>@c.Year</span> }
             </div>
-        }
-    </section>
+        </article>
+    }
 
-    <aside class="right-hover-panel" aria-label="oneriler">
-        <div class="right-hover-tab">@T("ONERI", "RECO")</div>
-        <div class="right-hover-content"></div>
-    </aside>
+    void Row(string title, string? subtitle, List<HomeCard> items, string? moreHref, bool showCategory, string? badge = null)
+    {
+        if (items.Count == 0) { return; }
+        <section class="hm-row">
+            <header class="hm-row-head">
+                <div>
+                    <h2>@title @if (badge is not null) { <span class="hm-badge">@badge</span> }</h2>
+                    @if (!string.IsNullOrWhiteSpace(subtitle)) { <p>@subtitle</p> }
+                </div>
+                <div class="hm-row-tools">
+                    @if (moreHref is not null) { <a class="hm-more" href="@moreHref">@T("Listeme git", "Go to list") &rsaquo;</a> }
+                    <button type="button" class="hm-arrow" data-scroll="-1" aria-label="@T("Geri", "Back")">&lsaquo;</button>
+                    <button type="button" class="hm-arrow" data-scroll="1" aria-label="@T("Ileri", "Forward")">&rsaquo;</button>
+                </div>
+            </header>
+            <div class="hm-strip">
+                @foreach (var c in items) { Card(c, showCategory); }
+            </div>
+        </section>
+    }
+}
+
+<div class="hm" data-token="@token" data-lang="@lang">
+
+    <div class="hm-search" role="search">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 4.5 4.5"/></svg>
+        <input type="search" id="hmSearch" autocomplete="off" maxlength="200"
+               placeholder="@T("Film, dizi, anime, oyun, kitap ara...", "Search movies, series, anime, games, books...")"
+               aria-label="@T("Eser ara", "Search titles")" />
+        <div class="catalog-search-results" id="hmSearchResults" hidden></div>
+    </div>
+
+    <h1 class="visually-hidden">@T("Watchlylist: film, dizi, anime, oyun ve kitap listen", "Watchlylist: your movie, series, anime, game and book list")</h1>
+
+    @* ---------------- Vitrin ---------------- *@
+    @if (Model.Hero.Count > 0)
+    {
+        <section class="hm-hero" id="hmHero" aria-roledescription="carousel">
+            @for (var i = 0; i < Model.Hero.Count; i++)
+            {
+                var h = Model.Hero[i];
+                var overview = h.Overview ?? string.Empty;
+                if (overview.Length > 260) { overview = overview[..260].TrimEnd() + "..."; }
+                <div class="hm-slide @(i == 0 ? "active" : "")" data-index="@i">
+                    <img class="hm-slide-bg" src="@h.BackdropUrl" alt="" referrerpolicy="no-referrer" @(i == 0 ? "" : "loading=lazy") />
+                    <div class="hm-slide-shade"></div>
+                    <div class="hm-slide-body">
+                        <span class="hm-chip">@T("Haftanin populeri", "Trending this week") · @KategoriAdi(h.Kategori)</span>
+                        <h2>@h.Title</h2>
+                        <div class="hm-slide-meta">
+                            @if (!string.IsNullOrWhiteSpace(h.Score) && h.Score != "0.0") { <span class="hm-imdb">&#9733; @h.Score</span> }
+                            @if (!string.IsNullOrWhiteSpace(h.Year)) { <span>@h.Year</span> }
+                            @if (!string.IsNullOrWhiteSpace(h.Genres)) { <span>@string.Join(" · ", h.Genres.Split(',').Take(3).Select(x => x.Trim()))</span> }
+                        </div>
+                        <p>@overview</p>
+                        <div class="hm-slide-actions">
+                            <a class="hm-btn hm-btn-primary" href="@DetailUrl(h)">@T("Detaylar", "Details")</a>
+                            @if (Model.IsAuthenticated)
+                            {
+                                var inList = Model.InListIds.Contains(h.Id);
+                                <button type="button" class="hm-btn hm-btn-ghost @(inList ? "done" : "")" data-add="@h.Id">@(inList ? "✓ " + T("Listende", "In your list") : "+ " + T("Listeme ekle", "Add to list"))</button>
+                            }
+                            else
+                            {
+                                <a class="hm-btn hm-btn-ghost" href="/Account/Register?lang=@lang">@T("Ucretsiz kaydol", "Sign up free")</a>
+                            }
+                        </div>
+                    </div>
+                    <img class="hm-slide-poster" src="@h.PosterUrl" alt="" referrerpolicy="no-referrer" loading="lazy" />
+                </div>
+            }
+            <div class="hm-dots">
+                @for (var i = 0; i < Model.Hero.Count; i++)
+                {
+                    <button type="button" class="@(i == 0 ? "active" : "")" data-go="@i" aria-label="@(i + 1)"></button>
+                }
+            </div>
+        </section>
+    }
+    else
+    {
+        <section class="hm-hero hm-hero-empty">
+            <div class="hm-slide-body">
+                <h2>Watchly</h2>
+                <p>@T("Izlediklerini, okuduklarini ve oynadiklarini tek yerde listele.", "List everything you watch, read and play in one place.")</p>
+            </div>
+        </section>
+    }
+
+    @* ---------------- Kullaniciya ozel ---------------- *@
+    @if (Model.IsAuthenticated)
+    {
+        if (Model.ForYou.Count > 0)
+        {
+            Row(T("Senin icin", "For you"),
+                T("Cok Iyi ve MUK puanladigin eserlere gore secildi", "Picked from what you rated Very Good and MUK"),
+                Model.ForYou, null, true, T("OZEL", "PERSONAL"));
+        }
+        else
+        {
+            <section class="hm-cta">
+                <div class="hm-cta-icon" aria-hidden="true">&#10024;</div>
+                <div>
+                    <h2>@T("Sana ozel oneriler", "Recommendations for you")</h2>
+                    <p>@(Model.HasRatings
+                        ? T("Puanladigin eserlere benzeyen yeni eser bulunamadi. Biraz daha puanla!", "Nothing new found yet. Rate a few more!")
+                        : T("Bitirdigin eserleri listende \"Cok Iyi\" ya da \"MUK\" olarak puanla; benzerleri burada belirsin.", "Rate finished items as \"Very Good\" or \"MUK\" and similar picks will appear here."))</p>
+                </div>
+                <a class="hm-btn hm-btn-primary" href="/Listeler?lang=@lang">@T("Listelerime git", "Go to my lists")</a>
+            </section>
+        }
+
+        foreach (var r in Model.BecauseRows)
+        {
+            Row(r.Level == 6 ? T("MUK puanladiklarina benzer", "Like what you rated MUK") : T("Cok Iyi puanladiklarina benzer", "Like what you rated Very Good"),
+                KategoriAdi(r.Kategori ?? MedyaKategori.Film) + " · " + T("her yenilemede degisir", "changes on every refresh"),
+                r.Items, null, false, r.Level == 6 ? "MUK" : T("COK IYI", "VERY GOOD"));
+        }
+    }
+
+    @* ---------------- Kategoriler: yeni cikanlar + haftanin populerleri (karisik); oyunlarda sadece yeni cikanlar ---------------- *@
+    @foreach (var k in popularOrder)
+    {
+        if (k == MedyaKategori.Oyun)
+        {
+            Row(T("Yeni cikan oyunlar", "New game releases"), T("Son aylarda cikan en cok ilgi goren oyunlar", "Most anticipated recent releases"),
+                Model.NewGames, Model.IsAuthenticated ? $"/Home/Index?lang={lang}&kategori=Oyun" : null, false, T("YENI", "NEW"));
+        }
+        else if (Model.Popular.TryGetValue(k, out var items) && items.Count > 0)
+        {
+            Row($"{KategoriAdi(k)}", T("Yeni cikanlar ve haftanin populerleri", "New releases and trending this week"), items,
+                Model.IsAuthenticated ? $"/Home/Index?lang={lang}&kategori={k}" : null, false);
+        }
+    }
 </div>
+
+<div class="hm-toast" id="hmToast" hidden></div>
+
+@section Scripts {
+<script>
+(function () {
+  var root = document.querySelector('.hm');
+  if (!root) return;
+
+  // Vitrin: 7 sn'de bir kayar, uzerine gelince durur
+  var hero = document.getElementById('hmHero');
+  if (hero) {
+    var slides = hero.querySelectorAll('.hm-slide');
+    var dots = hero.querySelectorAll('.hm-dots button');
+    var cur = 0, timer = null;
+    function go(i) {
+      cur = (i + slides.length) % slides.length;
+      slides.forEach(function (s, j) { s.classList.toggle('active', j === cur); });
+      dots.forEach(function (d, j) { d.classList.toggle('active', j === cur); });
+    }
+    function start() { stop(); if (slides.length > 1) timer = setInterval(function () { go(cur + 1); }, 7000); }
+    function stop() { if (timer) clearInterval(timer); }
+    dots.forEach(function (d) { d.addEventListener('click', function () { go(Number(d.dataset.go)); start(); }); });
+    hero.addEventListener('mouseenter', stop);
+    hero.addEventListener('mouseleave', start);
+    var sx = null;
+    hero.addEventListener('touchstart', function (e) { sx = e.touches[0].clientX; }, { passive: true });
+    hero.addEventListener('touchend', function (e) {
+      if (sx === null) return;
+      var dx = e.changedTouches[0].clientX - sx;
+      if (Math.abs(dx) > 50) { go(cur + (dx < 0 ? 1 : -1)); start(); }
+      sx = null;
+    });
+    start();
+  }
+
+  // Tum kategorilerde arama
+  (function () {
+    var input = document.getElementById('hmSearch'), box = document.getElementById('hmSearchResults');
+    var lang = root.dataset.lang, en = lang === 'en', timer = null, ctl = null, active = -1;
+    var names = {
+      Anime: 'Anime', Manga: 'Manga', Webtoon: 'Webtoon', Film: en ? 'Movie' : 'Film', Dizi: en ? 'Series' : 'Dizi',
+      Kitap: en ? 'Book' : 'Kitap', Oyun: en ? 'Game' : 'Oyun', CizgiFilm: en ? 'Cartoon' : 'Cizgi Film', CizgiRoman: en ? 'Comic' : 'Cizgi Roman'
+    };
+    function node(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
+    function hide() { box.hidden = true; active = -1; }
+    function links() { return box.querySelectorAll('a'); }
+    function mark(i) {
+      var l = links(); if (!l.length) return;
+      active = (i + l.length) % l.length;
+      l.forEach(function (x, j) { x.classList.toggle('active', j === active); });
+      l[active].scrollIntoView({ block: 'nearest' });
+    }
+    function message(t) { box.textContent = ''; box.appendChild(node('div', 'catalog-no-result', t)); box.hidden = false; active = -1; }
+    function render(items) {
+      if (!items.length) { message(en ? 'No results found.' : 'Sonuc bulunamadi.'); return; }
+      box.textContent = '';
+      items.forEach(function (x) {
+        var a = node('a', 'catalog-result-item');
+        a.href = '/Home/Detay?lang=' + lang + '&kategori=' + x.kategori + '&catalogId=' + x.id + '&ad=' + encodeURIComponent(x.name);
+        if (x.posterUrl) {
+          var img = node('img', 'catalog-thumb');
+          img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer'; img.src = x.posterUrl;
+          a.appendChild(img);
+        } else a.appendChild(node('span', 'catalog-thumb catalog-thumb-empty'));
+        var m = node('span', 'catalog-meta');
+        m.appendChild(node('span', 'catalog-title', x.name + (x.year ? ' (' + x.year + ')' : '')));
+        if (x.altName) m.appendChild(node('span', 'catalog-sub', x.altName));
+        if (x.genre) m.appendChild(node('span', 'catalog-sub', x.genre));
+        a.appendChild(m);
+        a.appendChild(node('span', 'hm-search-cat', names[x.kategori] || x.kategori));
+        box.appendChild(a);
+      });
+      box.hidden = false; box.scrollTop = 0; active = -1;
+    }
+    function run() {
+      var q = input.value.trim();
+      if (ctl) ctl.abort();
+      if (!q) { hide(); return; }
+      var mine = ctl = new AbortController();
+      fetch('/Home/AramaHepsi?lang=' + lang + '&q=' + encodeURIComponent(q), { signal: mine.signal })
+        .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+        .then(function (d) { if (mine === ctl) render(d.items || []); })
+        .catch(function (e) { if (e.name !== 'AbortError' && mine === ctl) message(en ? 'Search failed, try again.' : 'Arama yapilamadi, tekrar dene.'); });
+    }
+    input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 220); });
+    input.addEventListener('focus', function () { if (input.value.trim() && box.childNodes.length) box.hidden = false; });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { hide(); return; }
+      if (box.hidden) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); mark(active + 1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); mark(active < 0 ? -1 : active - 1); }
+      else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); links()[active].click(); }
+    });
+    document.addEventListener('click', function (e) { if (!e.target.closest('.hm-search')) hide(); });
+  })();
+
+  // Satir oklari
+  root.addEventListener('click', function (e) {
+    var a = e.target.closest('[data-scroll]');
+    if (!a) return;
+    var strip = a.closest('.hm-row').querySelector('.hm-strip');
+    strip.scrollBy({ left: Number(a.dataset.scroll) * strip.clientWidth * 0.85, behavior: 'smooth' });
+  });
+
+  // Tek tikla listeye ekle
+  var toastEl = document.getElementById('hmToast'), tt = null;
+  function toast(m) { toastEl.textContent = m; toastEl.hidden = false; clearTimeout(tt); tt = setTimeout(function () { toastEl.hidden = true; }, 2500); }
+  root.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-add]');
+    if (!b || b.classList.contains('done') || b.disabled) return;
+    b.disabled = true;
+    var body = new URLSearchParams();
+    body.append('catalogId', b.dataset.add);
+    body.append('lang', root.dataset.lang);
+    fetch('/Home/HizliEkle', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'RequestVerificationToken': root.dataset.token, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString()
+    }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.message || 'Hata'); return j; }); })
+      .then(function (j) {
+        root.querySelectorAll('[data-add="' + b.dataset.add + '"]').forEach(function (x) {
+          x.classList.add('done');
+          x.textContent = x.classList.contains('hm-btn') ? '✓ ' + (root.dataset.lang === 'en' ? 'In your list' : 'Listende') : '✓';
+        });
+        toast(j.message);
+      })
+      .catch(function (err) { toast(err.message); })
+      .finally(function () { b.disabled = false; });
+  });
+})();
+</script>
+}
